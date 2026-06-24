@@ -11,11 +11,15 @@
 #include <regex>
 #include <sstream>
 #include <stdexcept>
+#ifdef EZDOX_USE_INJA
+#include <inja/inja.hpp>
+#endif
 
 namespace fs = std::filesystem;
 
 namespace ezdox {
 namespace {
+std::string anchor_id(std::string s);
 std::string read_text(const fs::path &p) {
   std::ifstream in(p, std::ios::binary);
   if (!in) throw std::runtime_error("cannot read: " + p.string());
@@ -35,6 +39,47 @@ std::string trim(std::string x) {
   while (!x.empty() && std::isspace(static_cast<unsigned char>(x.front()))) x.erase(x.begin());
   while (!x.empty() && std::isspace(static_cast<unsigned char>(x.back()))) x.pop_back();
   return x;
+}
+fs::path repo_root() {
+  auto probe = fs::current_path();
+  while (!probe.empty()) {
+    if (fs::exists(probe / "AGENTS.md") && fs::exists(probe / "manifests")) return probe;
+    if (probe == probe.root_path()) break;
+    probe = probe.parent_path();
+  }
+  return fs::current_path();
+}
+fs::path resolve_repo_path(const fs::path &path) {
+  if (path.empty() || path.is_absolute()) return path;
+  auto direct = fs::current_path() / path;
+  if (fs::exists(direct)) return direct;
+  auto rooted = repo_root() / path;
+  if (fs::exists(rooted)) return rooted;
+  return path;
+}
+std::string markdown_title(const std::string &text, const fs::path &fallback) {
+  std::istringstream input(text);
+  std::string line;
+  while (std::getline(input, line)) {
+    auto t = trim(line);
+    if (t.rfind("# ", 0) == 0) return trim(t.substr(2));
+  }
+  return fallback.stem().string();
+}
+std::vector<ManualChapter> load_manual_chapters(const Config &config) {
+  std::vector<ManualChapter> chapters;
+  if (config.manual.empty()) return chapters;
+  auto manual_dir = resolve_repo_path(config.manual);
+  if (!fs::exists(manual_dir) || !fs::is_directory(manual_dir)) return chapters;
+  for (const auto &entry : fs::directory_iterator(manual_dir)) {
+    if (!entry.is_regular_file() || entry.path().extension() != ".md") continue;
+    auto content = read_text(entry.path());
+    chapters.push_back({entry.path(), markdown_title(content, entry.path()), content});
+  }
+  std::sort(chapters.begin(), chapters.end(), [](const ManualChapter &lhs, const ManualChapter &rhs) {
+    return lhs.path.filename().string() < rhs.path.filename().string();
+  });
+  return chapters;
 }
 std::string shell_quote(const std::string &s) {
   std::string out = "'";
@@ -69,6 +114,173 @@ std::string latex_escape(std::string_view s) {
   }
   return out;
 }
+#ifdef EZDOX_USE_INJA
+static std::string read_file_text(const fs::path &p) {
+  std::ifstream in(p, std::ios::binary);
+  if (!in) throw std::runtime_error("cannot read template: " + p.string());
+  std::ostringstream s; s << in.rdbuf(); return s.str();
+}
+
+static void copy_dir(const fs::path &src, const fs::path &dst) {
+  if (!fs::exists(dst)) fs::create_directories(dst);
+  for (auto &e : fs::directory_iterator(src)) {
+    auto dest = dst / e.path().filename();
+    if (fs::is_directory(e)) { copy_dir(e, dest); }
+    else if (!fs::exists(dest) || fs::last_write_time(e) > fs::last_write_time(dest)) {
+      fs::copy(e, dest, fs::copy_options::overwrite_existing);
+    }
+  }
+}
+
+static nlohmann::json item_to_json(const DocItem &it) {
+  nlohmann::json j;
+  auto fallback_title = it.symbol.empty() ? (it.file.filename().string() + ":" + std::to_string(it.line)) : it.symbol;
+  j["file"] = it.file.generic_string();
+  j["line"] = it.line;
+  j["end_line"] = it.end_line;
+  j["kind"] = it.kind;
+  j["symbol"] = it.symbol;
+  j["title"] = fallback_title;
+  j["anchor"] = anchor_id(fallback_title);
+  j["declaration"] = it.declaration;
+  j["text"] = it.text;
+  j["brief"] = it.brief;
+  j["summary"] = it.brief.empty() ? it.text : it.brief;
+  j["details"] = it.details;
+  j["returns"] = it.returns;
+  j["references"] = it.references;
+  j["commands"] = it.commands;
+  nlohmann::json params = nlohmann::json::object();
+  for (auto &[k,v] : it.params) params[k] = v;
+  j["params"] = params;
+  nlohmann::json cmd_args = nlohmann::json::object();
+  for (auto &[k,v] : it.command_args) cmd_args[k] = v;
+  j["command_args"] = cmd_args;
+  return j;
+}
+
+static nlohmann::json model_to_json(const DocumentModel &model) {
+  nlohmann::json j;
+  j["project"] = model.config.project;
+  j["version"] = model.config.version;
+  j["frontpage"] = model.config.frontpage.generic_string();
+  j["manual"] = model.config.manual.generic_string();
+  nlohmann::json sources = nlohmann::json::array();
+  for (auto &s : model.config.sources) sources.push_back(s.generic_string());
+  j["sources"] = sources;
+  if (!model.config.frontpage.empty()) {
+    auto frontpage_path = resolve_repo_path(model.config.frontpage);
+    if (fs::exists(frontpage_path)) {
+      auto frontpage_content = read_text(frontpage_path);
+      j["frontpage_content"] = frontpage_content;
+      j["frontpage_content_html"] = xml_escape(frontpage_content);
+    }
+  }
+  nlohmann::json chapters = nlohmann::json::array();
+  for (const auto &chapter : load_manual_chapters(model.config)) {
+    chapters.push_back({
+      {"path", chapter.path.generic_string()},
+      {"title", chapter.title},
+      {"content", chapter.content},
+      {"content_html", xml_escape(chapter.content)},
+    });
+  }
+  j["chapters"] = chapters;
+  nlohmann::json items = nlohmann::json::array();
+  for (auto &it : model.items) items.push_back(item_to_json(it));
+  j["items"] = items;
+  return j;
+}
+
+static void render_html_template(const DocumentModel &model, const fs::path &output_dir, const fs::path &template_dir) {
+  fs::path tpl_dir = template_dir / "html";
+  if (!fs::exists(tpl_dir / "index.html")) {
+    throw std::runtime_error("HTML template not found: " + (tpl_dir / "index.html").string());
+  }
+  
+  // Copy CSS/JS assets
+  if (fs::exists(tpl_dir / "csslib")) copy_dir(tpl_dir / "csslib", output_dir / "csslib");
+  if (fs::exists(tpl_dir / "jslib")) copy_dir(tpl_dir / "jslib", output_dir / "jslib");
+  
+  inja::Environment env;
+  env.set_trim_blocks(true);
+  env.set_lstrip_blocks(true);
+  
+  nlohmann::json data = model_to_json(model);
+  
+  // Render main index
+  auto index_tpl = read_file_text(tpl_dir / "index.html");
+  auto result = env.render(index_tpl, data);
+  write_text(output_dir / "index.html", result);
+  
+  // Render navigation if template exists
+  if (fs::exists(tpl_dir / "navigate.html")) {
+    auto nav_tpl = read_file_text(tpl_dir / "navigate.html");
+    auto nav_result = env.render(nav_tpl, data);
+    write_text(output_dir / "navigate.html", nav_result);
+  }
+  
+  // Render manifest if template exists
+  if (fs::exists(tpl_dir / "manifest.html")) {
+    auto manifest_tpl = read_file_text(tpl_dir / "manifest.html");
+    auto manifest_result = env.render(manifest_tpl, data);
+    write_text(output_dir / "manifest.html", manifest_result);
+  }
+}
+
+static void render_latex_template(const DocumentModel &model, const fs::path &output_dir, const fs::path &template_dir) {
+  fs::path tpl_dir = template_dir / "latex";
+  if (!fs::exists(tpl_dir / "header.ltx")) {
+    throw std::runtime_error("LaTeX template not found: " + (tpl_dir / "header.ltx").string());
+  }
+  
+  inja::Environment env;
+  env.set_trim_blocks(true);
+  env.set_lstrip_blocks(true);
+  
+  nlohmann::json data = model_to_json(model);
+  
+  // Render header
+  auto header_tpl = read_file_text(tpl_dir / "header.ltx");
+  auto header_result = env.render(header_tpl, data);
+  write_text(output_dir / "header.ltx", header_result);
+  
+  // Render footer if exists
+  if (fs::exists(tpl_dir / "footer.ltx")) {
+    auto footer_tpl = read_file_text(tpl_dir / "footer.ltx");
+    auto footer_result = env.render(footer_tpl, data);
+    write_text(output_dir / "footer.ltx", footer_result);
+  }
+  
+  // Render class file if exists
+  if (fs::exists(tpl_dir / "ezdox.cls")) {
+    auto cls_tpl = read_file_text(tpl_dir / "ezdox.cls");
+    auto cls_result = env.render(cls_tpl, data);
+    write_text(output_dir / "ezdox.cls", cls_result);
+  }
+  
+  // Render main manual.tex
+  std::ostringstream out;
+  out << header_result << "\n";
+  for (auto &it : model.items) {
+    out << "\\section*{" << latex_escape(it.symbol.empty() ? it.file.generic_string() : it.symbol) << "}\n";
+    out << latex_escape(it.brief.empty() ? it.text : it.brief) << "\n";
+    if (!it.params.empty()) {
+      out << "\\paragraph{Parameters}\n\\begin{description}\n";
+      for (auto &[k,v] : it.params) out << "\\item[" << latex_escape(k) << "] " << latex_escape(v) << "\n";
+      out << "\\end{description}\n";
+    }
+    if (!it.returns.empty()) out << "\\paragraph{Returns} " << latex_escape(it.returns) << "\n";
+    if (!it.references.empty()) {
+      out << "\\paragraph{References}\n\\begin{itemize}\n";
+      for (auto &r : it.references) out << "\\item \\texttt{" << latex_escape(r) << "}\n";
+      out << "\\end{itemize}\n";
+    }
+  }
+  if (fs::exists(tpl_dir / "footer.ltx")) out << read_file_text(tpl_dir / "footer.ltx") << "\n";
+  write_text(output_dir / "manual.tex", out.str());
+}
+#endif
 std::string anchor_id(std::string s) {
   if (s.empty()) return "item";
   for (char &c : s) {
@@ -124,6 +336,8 @@ const serdetk::CompiledFormat &format_for(std::string ext_or_name) {
 serdetk::Document config_doc(const Config &c) {
   auto root = std::make_shared<serdetk::Object>();
   root->set("project", c.project); root->set("version", c.version);
+  if (!c.frontpage.empty()) root->set("frontpage", c.frontpage.generic_string());
+  if (!c.manual.empty()) root->set("manual", c.manual.generic_string());
   auto add_array = [&](const char *k, const auto &xs) {
     auto a = std::make_shared<serdetk::Array>();
     for (const auto &x : xs) a->push(x.string());
@@ -164,6 +378,51 @@ std::string strip_comment(std::string line) {
   }
   if (line.size() >= 2 && line.substr(line.size()-2) == "*/") line.resize(line.size()-2);
   return trim(line);
+}
+bool starts_doc_line(const std::string &line) {
+  auto stripped = trim(line);
+  return stripped.rfind("///", 0) == 0 || stripped.rfind("//!", 0) == 0;
+}
+bool starts_doc_block(const std::string &line) {
+  auto stripped = trim(line);
+  return stripped.rfind("/**", 0) == 0 || stripped.rfind("/*!", 0) == 0 || stripped.rfind("/**<", 0) == 0 || stripped.rfind("/*!<", 0) == 0;
+}
+bool inside_double_quotes(const std::string &line, std::size_t pos) {
+  bool in_quotes = false;
+  bool escaped = false;
+  for (std::size_t index = 0; index < pos && index < line.size(); ++index) {
+    char ch = line[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch == '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch == '"') in_quotes = !in_quotes;
+  }
+  return in_quotes;
+}
+std::size_t find_trailing_doc_marker(const std::string &line) {
+  std::size_t best = std::string::npos;
+  for (const std::string marker : {"///<", "//!<", "/**<", "/*!<"}) {
+    auto pos = line.find(marker);
+    while (pos != std::string::npos) {
+      if (pos > 0 && !inside_double_quotes(line, pos)) {
+        char prev = line[pos - 1];
+        if (std::isspace(static_cast<unsigned char>(prev)) || prev == ';' || prev == ')' || prev == ']' || prev == '}') {
+          best = std::min(best, pos);
+          break;
+        }
+      }
+      pos = line.find(marker, pos + 1);
+    }
+  }
+  return best;
+}
+bool has_trailing_doc(const std::string &line) {
+  return find_trailing_doc_marker(line) != std::string::npos;
 }
 std::string classify_symbol(const std::string &line) {
   std::string s = trim(line);
@@ -310,17 +569,27 @@ fs::path find_default_config() {
 }
 Config default_config() { return {}; }
 Config load_config(const fs::path &path) {
-  const auto &fmt = format_for(path.extension().string());
-  auto doc = fmt.load_file(path);
+  auto resolved = resolve_repo_path(path);
+  const auto &fmt = format_for(resolved.extension().string());
+  auto doc = fmt.load_file(resolved);
   Config c;
   if (!doc.root.is_object()) throw std::runtime_error("config root must be an object");
   const auto &o = doc.root.as_object();
+  auto config_dir = resolved.parent_path();
+  auto make_relative = [&](const std::vector<fs::path> &values) {
+    std::vector<fs::path> out;
+    out.reserve(values.size());
+    for (const auto &value : values) out.push_back(value.is_absolute() ? value : config_dir / value);
+    return out;
+  };
   c.project = scalar_string(o, "project", scalar_string(o, "name", c.project));
   c.version = scalar_string(o, "version", c.version);
   auto sources = path_list(o, {"sources","source"});
-  if (!sources.empty()) c.sources = sources;
-  c.includes = path_list(o, {"includes","include"});
-  c.excludes = path_list(o, {"excludes","exclude"});
+  if (!sources.empty()) c.sources = make_relative(sources);
+  c.includes = make_relative(path_list(o, {"includes","include"}));
+  c.excludes = make_relative(path_list(o, {"excludes","exclude"}));
+  c.frontpage = scalar_string(o, "frontpage").empty() ? fs::path{} : config_dir / scalar_string(o, "frontpage");
+  c.manual = scalar_string(o, "manual").empty() ? fs::path{} : config_dir / scalar_string(o, "manual");
   auto targets = string_list(o, {"targets","target"}); if (!targets.empty()) c.targets = targets;
   auto markups = string_list(o, {"markups","markup"}); if (!markups.empty()) c.markups = markups;
   if (o.contains("commands") && o.at("commands").is_object())
@@ -347,6 +616,8 @@ std::vector<std::string> validate_config(const Config &config) {
   if (config.sources.empty()) e.push_back("sources is empty");
   if (config.targets.empty()) e.push_back("targets is empty");
   if (config.markups.empty()) e.push_back("markups is empty");
+  if (!config.frontpage.empty() && !fs::exists(config.frontpage)) e.push_back("frontpage does not exist");
+  if (!config.manual.empty() && (!fs::exists(config.manual) || !fs::is_directory(config.manual))) e.push_back("manual directory does not exist");
   return e;
 }
 std::string config_key(const Config &config, std::string_view key) {
@@ -355,12 +626,14 @@ std::string config_key(const Config &config, std::string_view key) {
   if (key == "targets") { std::ostringstream o; for (auto &x: config.targets) o << x << "\n"; return o.str(); }
   if (key == "markups") { std::ostringstream o; for (auto &x: config.markups) o << x << "\n"; return o.str(); }
   if (key == "sources") { std::ostringstream o; for (auto &x: config.sources) o << x.string() << "\n"; return o.str(); }
+  if (key == "frontpage") return config.frontpage.string();
+  if (key == "manual") return config.manual.string();
   if (key == "commands") { std::ostringstream o; for (auto &[k,v]: config.commands) o << k << ": " << v << "\n"; return o.str(); }
   if (key == "pipelines") { std::ostringstream o; for (auto &[k,v]: config.pipelines) { o << k << ":"; for (auto &s:v) o << " " << s; o << "\n"; } return o.str(); }
   return {};
 }
 std::vector<DoxygenCommand> load_doxygen_commands(const fs::path &manifest) {
-  fs::path p = manifest.empty() ? fs::path("manifests/doxygen-commands.yaml") : manifest;
+  fs::path p = manifest.empty() ? resolve_repo_path("manifests/doxygen-commands.yaml") : resolve_repo_path(manifest);
   std::string text = fs::exists(p) ? read_text(p) : "";
   std::vector<DoxygenCommand> out;
   std::regex item(R"(\n\s*-\s+id:\s*([^\n]+).*?\n\s*title:\s*\"?([\\@][A-Za-z_][A-Za-z0-9_]*)[^\"\n]*)", std::regex::icase);
@@ -401,12 +674,12 @@ std::vector<DocItem> scan_sources_filtered(const std::vector<fs::path> &roots, c
       for (std::size_t i=0; i<lines.size(); ++i) {
         const auto &[line_no, raw] = lines[i];
         auto stripped = trim(raw);
-        if (stripped.rfind("///",0)==0 || stripped.rfind("//!",0)==0) {
+        if (starts_doc_line(raw)) {
           DocItem item; item.file=p; item.line=line_no; item.end_line=line_no; item.kind="comment";
           std::ostringstream text;
           while (i < lines.size()) {
-            auto cur = trim(lines[i].second);
-            if (cur.rfind("///",0)!=0 && cur.rfind("//!",0)!=0) break;
+            auto cur = lines[i].second;
+            if (!starts_doc_line(cur)) break;
             text << strip_comment(cur) << "\n";
             item.end_line = lines[i].first;
             ++i;
@@ -415,7 +688,7 @@ std::vector<DocItem> scan_sources_filtered(const std::vector<fs::path> &roots, c
           --i;
           item.text = trim(text.str());
           accept_item(item);
-        } else if (stripped.rfind("/**",0)==0 || stripped.rfind("/*!",0)==0 || stripped.rfind("/*!<",0)==0 || stripped.rfind("/**<",0)==0) {
+        } else if (starts_doc_block(raw)) {
           DocItem item; item.file=p; item.line=line_no; item.end_line=line_no; item.kind="block";
           std::ostringstream text;
           bool done=false;
@@ -429,11 +702,8 @@ std::vector<DocItem> scan_sources_filtered(const std::vector<fs::path> &roots, c
           if (done && i + 1 < lines.size()) { item.declaration = trim(lines[i+1].second); item.symbol = classify_symbol(item.declaration); item.kind = classify_kind(item.declaration); }
           item.text = trim(text.str());
           accept_item(item);
-        } else {
-          auto pos = raw.find("///<");
-          if (pos == std::string::npos) pos = raw.find("//!<");
-          if (pos == std::string::npos) pos = raw.find("/**<");
-          if (pos == std::string::npos) pos = raw.find("/*!<");
+        } else if (has_trailing_doc(raw)) {
+          auto pos = find_trailing_doc_marker(raw);
           if (pos != std::string::npos) {
             DocItem item; item.file=p; item.line=line_no; item.end_line=line_no; item.declaration=trim(raw.substr(0,pos)); item.kind=classify_kind(item.declaration); item.symbol=classify_symbol(item.declaration);
             item.text=strip_comment(raw.substr(pos));
@@ -484,8 +754,21 @@ std::string apply_markup(std::string_view name, const DocumentModel &model) {
   return body;
 }
 void render_target(std::string_view name, const DocumentModel &model, const fs::path &output_dir) {
+  render_target(name, model, output_dir, fs::path{});
+}
+void render_target(std::string_view name, const DocumentModel &model, const fs::path &output_dir, const fs::path &template_dir) {
   fs::create_directories(output_dir);
   auto n = lower(std::string(name));
+#ifdef EZDOX_USE_INJA
+  if (n == "html" && !template_dir.empty() && fs::exists(template_dir / "html" / "index.html")) {
+    render_html_template(model, output_dir, template_dir);
+    return;
+  }
+  if (n == "latex" && !template_dir.empty() && fs::exists(template_dir / "latex" / "header.ltx")) {
+    render_latex_template(model, output_dir, template_dir);
+    return;
+  }
+#endif
   auto body = apply_markup(model.config.markups.empty() ? "Markdown" : model.config.markups.front(), model);
   if (n == "html") {
     std::ostringstream out;
@@ -540,6 +823,10 @@ void render_target(std::string_view name, const DocumentModel &model, const fs::
     write_text(output_dir/"ezdox.1", out.str());
   }
   else write_text(output_dir/(std::string(name)+".txt"), body);
+}
+void generate(const Config &config, const fs::path &output_dir, const fs::path &template_dir) {
+  DocumentModel model{config, scan_sources(config.sources, config.excludes, {})};
+  for (auto &t : config.targets) render_target(t, model, output_dir / lower(t), template_dir);
 }
 void generate(const Config &config, const fs::path &output_dir) {
   DocumentModel model{config, scan_sources(config.sources, config.excludes, {})};

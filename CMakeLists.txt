@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(EZDOX_BUILD_TESTS "Build EZDox tests" ON)
+option(EZDOX_USE_INJA "Use inja template engine for HTML/LaTeX targets" ON)
 
 add_library(Klyspec INTERFACE)
 target_include_directories(Klyspec INTERFACE
@@ -20,6 +21,13 @@ add_library(SerdeTk INTERFACE)
 target_include_directories(SerdeTk INTERFACE
   ${CMAKE_CURRENT_SOURCE_DIR}/third_party/SerdeTk/include
   ${CMAKE_CURRENT_SOURCE_DIR}/third_party/MetaTk/DSLtk)
+
+if(EZDOX_USE_INJA)
+  add_library(Inja INTERFACE)
+  target_include_directories(Inja INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/inja/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/inja/third_party/include)
+endif()
 
 add_library(ezdox
   src/EzDox.cpp
@@ -37,6 +45,10 @@ target_include_directories(ezdox PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(ezdox PUBLIC SerdeTk MetaTk_DSLtk Klyspec)
+if(EZDOX_USE_INJA)
+  target_link_libraries(ezdox PUBLIC Inja)
+  target_compile_definitions(ezdox PUBLIC EZDOX_USE_INJA=1)
+endif()
 add_library(EZDox::ezdox ALIAS ezdox)
 
 add_executable(ezdox-cli cli/ezdox-cli.cpp)
@@ -45,6 +57,7 @@ target_link_libraries(ezdox-cli PRIVATE ezdox)
 install(TARGETS ezdox ezdox-cli)
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY manifests/ DESTINATION share/ezdox/manifests)
+install(DIRECTORY templates/ DESTINATION share/ezdox/templates)
 
 if(EZDOX_BUILD_TESTS)
   enable_testing()

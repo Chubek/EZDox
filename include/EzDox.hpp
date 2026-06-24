@@ -22,6 +22,8 @@ struct Config {
   std::string project = "EZDox Project";
   std::string version = "0.1.0";
   std::vector<std::filesystem::path> sources{"."};
+  std::filesystem::path frontpage{};
+  std::filesystem::path manual{};
   std::vector<std::filesystem::path> includes{};
   std::vector<std::filesystem::path> excludes{};
   std::vector<std::string> targets{"HTML"};
@@ -29,6 +31,12 @@ struct Config {
   std::map<std::string, std::string> commands{};
   std::map<std::string, std::vector<std::string>> pipelines{};
   std::map<std::string, std::string> environment{};
+};
+
+struct ManualChapter {
+  std::filesystem::path path;
+  std::string title;
+  std::string content;
 };
 
 struct DoxygenCommand {
@@ -86,6 +94,11 @@ std::string apply_markup(std::string_view name, const DocumentModel &model);
 void render_target(std::string_view name, const DocumentModel &model,
                    const std::filesystem::path &output_dir);
 void generate(const Config &config, const std::filesystem::path &output_dir);
+void render_target(std::string_view name, const DocumentModel &model,
+                   const std::filesystem::path &output_dir,
+                   const std::filesystem::path &template_dir);
+void generate(const Config &config, const std::filesystem::path &output_dir,
+              const std::filesystem::path &template_dir);
 
 void build_bundle(const std::filesystem::path &source, const std::filesystem::path &output,
                   const std::string &name, const std::string &version,
