@@ -1,0 +1,30 @@
+project: "EZDox"
+version: "0.2.0-pass2"
+frontpage: frontpage.md
+manual: manual
+sources:
+  - ../include
+  - ../src
+  - ../cli
+  - ../stdmarkup
+  - ../stdtarget
+includes:
+  - ../include
+excludes:
+  - ../build
+  - ../third_party
+  - ../.git
+targets:
+  - HTML
+  - LaTeX
+markups:
+  - Markdown
+commands:
+  build: "ezdox-cli generate -C docs/EZDox.yaml -O docs/_build --template templates"
+  validate: "ezdox-cli config validate -C docs/EZDox.yaml"
+pipelines:
+  docs:
+    - validate
+    - build
+environment:
+  EZDOX_COLOR: "auto"
