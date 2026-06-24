@@ -159,3 +159,5 @@ _agents/
 docs/_selftest
 docs/*test
 docs/*build*
+
+*.pdf

@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(EZDOX_BUILD_TESTS "Build EZDox tests" ON)
 option(EZDOX_USE_INJA "Use inja template engine for HTML/LaTeX targets" ON)
+option(INSTALL_ADDONS "Install EZDox addon files" ON)
 
 add_library(Klyspec INTERFACE)
 target_include_directories(Klyspec INTERFACE
@@ -56,8 +57,27 @@ target_link_libraries(ezdox-cli PRIVATE ezdox)
 
 install(TARGETS ezdox ezdox-cli)
 install(DIRECTORY include/ DESTINATION include)
-install(DIRECTORY manifests/ DESTINATION share/ezdox/manifests)
 install(DIRECTORY templates/ DESTINATION share/ezdox/templates)
+install(CODE [[
+  if(DEFINED ENV{EZDOX_HOME} AND NOT "$ENV{EZDOX_HOME}" STREQUAL "")
+    set(ezdox_manifest_home "$ENV{EZDOX_HOME}")
+  else()
+    set(ezdox_manifest_home "$ENV{HOME}/.ezdox")
+  endif()
+  file(MAKE_DIRECTORY "${ezdox_manifest_home}/manifests")
+  file(INSTALL
+       DESTINATION "${ezdox_manifest_home}/manifests"
+       TYPE DIRECTORY
+       FILES "${CMAKE_CURRENT_SOURCE_DIR}/manifests/")
+]])
+
+if(INSTALL_ADDONS)
+  include(GNUInstallDirs)
+  install(FILES addons/cmake/EZDox.cmake DESTINATION "${CMAKE_INSTALL_DATADIR}/cmake/Modules")
+  install(DIRECTORY addons/fish/ DESTINATION "${CMAKE_INSTALL_DATADIR}/ezdox/addons/fish")
+  install(DIRECTORY addons/zsh/ DESTINATION "${CMAKE_INSTALL_DATADIR}/ezdox/addons/zsh")
+  install(DIRECTORY addons/vim/ DESTINATION "${CMAKE_INSTALL_DATADIR}/ezdox/addons/vim")
+endif()
 
 if(EZDOX_BUILD_TESTS)
   enable_testing()
