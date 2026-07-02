@@ -6,15 +6,13 @@ targets, and can even define custom commands and pipelines.
 
 ## Supported Formats
 
-EZDox accepts five config formats via SerdeTk:
+EZDox accepts YAML and JSON config formats:
 
-| Extension | Parser used |
-|-----------|-------------|
-| `.yaml`   | YAML        |
-| `.yam`    | YAML        |
-| `.json`   | JSON        |
-| `.sexp`   | S-Expression|
-| `.xml`    | XML         |
+| Extension | Parser used          |
+|-----------|----------------------|
+| `.yaml`   | YAML via `yaml-cpp`  |
+| `.yam`    | YAML via `yaml-cpp`  |
+| `.json`   | JSON via `nlohmann-json` |
 
 You do not need to tell EZDox which parser to use; it detects the format
 automatically from the file extension.

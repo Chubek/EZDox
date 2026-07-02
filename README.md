@@ -9,10 +9,10 @@ and a small CLI.
 
 - Scans C++ sources for Doxygen-style comments such as `@brief`, `@param`, and `@return`
 - Loads recognized Doxygen commands from `manifests/doxygen-commands.yaml`
-- Parses config files in YAML, JSON, XML, and S-expression formats via `SerdeTk`
+- Parses config files in YAML and JSON via `nlohmann-json` and `yaml-cpp`
 - Supports built-in markups: Markdown, ReStructuredText, Docbook, XWiki
 - Supports built-in targets: HTML, LaTeX, Manpage, ROFF, XML
-- Builds and installs extension bundles with `MiniZIP`
+- Extension bundle commands are registered but not yet implemented (no zip backend)
 - Uses `inja` templates for richer HTML and LaTeX rendering
 - Can document itself, including frontpage + manual + scraped API docs
 

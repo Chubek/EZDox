@@ -9,25 +9,24 @@ option(EZDOX_BUILD_TESTS "Build EZDox tests" ON)
 option(EZDOX_USE_INJA "Use inja template engine for HTML/LaTeX targets" ON)
 option(INSTALL_ADDONS "Install EZDox addon files" ON)
 
-add_library(Klyspec INTERFACE)
-target_include_directories(Klyspec INTERFACE
-  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/Klyspec
-  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/Klyspec/IPCtk)
+# --- Third-party dependencies (vendored copies) ---
+# JSON parsing: nlohmann-json (header-only). Provides nlohmann_json::nlohmann_json.
+set(JSON_BuildTests OFF CACHE INTERNAL "")
+set(NLOHMANN_JSON_TESTS OFF CACHE INTERNAL "")
+add_subdirectory(third_party/nlohmann-json EXCLUDE_FROM_ALL)
 
-add_library(MetaTk_DSLtk INTERFACE)
-target_include_directories(MetaTk_DSLtk INTERFACE
-  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/MetaTk/DSLtk)
+# YAML parsing: yaml-cpp (compiled). Provides yaml-cpp::yaml-cpp.
+set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/yaml-cpp EXCLUDE_FROM_ALL)
 
-add_library(SerdeTk INTERFACE)
-target_include_directories(SerdeTk INTERFACE
-  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/SerdeTk/include
-  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/MetaTk/DSLtk)
-
+# inja templating reuses the real nlohmann-json target (no embedded duplicate copy).
 if(EZDOX_USE_INJA)
   add_library(Inja INTERFACE)
   target_include_directories(Inja INTERFACE
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/inja/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/inja/third_party/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/inja/include)
+  target_link_libraries(Inja INTERFACE nlohmann_json::nlohmann_json)
 endif()
 
 add_library(ezdox
@@ -45,7 +44,7 @@ add_library(ezdox
 target_include_directories(ezdox PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_link_libraries(ezdox PUBLIC SerdeTk MetaTk_DSLtk Klyspec)
+target_link_libraries(ezdox PUBLIC nlohmann_json::nlohmann_json yaml-cpp::yaml-cpp)
 if(EZDOX_USE_INJA)
   target_link_libraries(ezdox PUBLIC Inja)
   target_compile_definitions(ezdox PUBLIC EZDOX_USE_INJA=1)

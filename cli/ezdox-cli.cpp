@@ -1,5 +1,4 @@
 #include "EzDox.hpp"
-#include "Klyspec.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -12,8 +11,79 @@
 
 namespace fs = std::filesystem;
 
+// Minimal hand-rolled CLI argument parser, replacing the removed Klyspec dependency.
+// Supports named commands with repeatable options and boolean flags, matching the
+// contract the rest of this file relies on (ParseResult.values / .positionals / .ok /
+// .diagnostics, consumed by the opt()/has()/vals()/kvs() helpers below).
+namespace cliargs {
+struct Command { std::string name; };
+struct ArgumentSpec {
+  std::string id;
+  std::vector<std::string> names;
+  bool is_flag = false;
+  bool required = false;
+};
+struct ParseResult {
+  std::map<std::string, std::vector<std::string>> values;
+  std::vector<std::string> positionals;
+  bool ok = true;
+  std::vector<std::string> diagnostics;
+};
+struct Registry {
+  std::map<std::string, std::vector<ArgumentSpec>> commands;
+  void register_command(const Command &cmd) { commands[cmd.name]; }
+  void register_argument(const std::string &cmd, const ArgumentSpec &arg) { commands[cmd].push_back(arg); }
+};
+
+ParseResult parse(const Registry &reg, const std::string &cmd, const std::vector<std::string> &args) {
+  ParseResult result;
+  auto it = reg.commands.find(cmd);
+  if (it == reg.commands.end()) {
+    result.ok = false;
+    result.diagnostics.push_back("unknown command: " + cmd);
+    return result;
+  }
+  std::map<std::string, const ArgumentSpec *> by_name;
+  for (const auto &arg : it->second) for (const auto &name : arg.names) by_name[name] = &arg;
+
+  bool positionals_only = false;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const std::string &token = args[i];
+    if (positionals_only) { result.positionals.push_back(token); continue; }
+    if (token == "--") { positionals_only = true; continue; }
+    if (token.size() >= 2 && token[0] == '-') {
+      // Keep the leading dashes: by_name is keyed on the full option form
+      // ("--dir", "-p", ...), so the lookup must use the token verbatim.
+      std::string name = token, inline_value;
+      bool has_inline = false;
+      if (auto eq = token.find('='); eq != std::string::npos) { name = token.substr(0, eq); inline_value = token.substr(eq + 1); has_inline = true; }
+      auto found = by_name.find(name);
+      if (found == by_name.end()) { result.ok = false; result.diagnostics.push_back("unknown option: " + token); continue; }
+      const ArgumentSpec *spec = found->second;
+      if (spec->is_flag) {
+        result.values[spec->id].push_back(has_inline ? inline_value : "");
+      } else {
+        std::string value;
+        if (has_inline) value = inline_value;
+        else if (i + 1 < args.size()) value = args[++i];
+        else { result.ok = false; result.diagnostics.push_back("option requires a value: " + token); continue; }
+        result.values[spec->id].push_back(value);
+      }
+    } else {
+      result.positionals.push_back(token);
+    }
+  }
+  for (const auto &arg : it->second)
+    if (arg.required && !result.values.contains(arg.id)) {
+      result.ok = false;
+      result.diagnostics.push_back("missing required option: " + (arg.names.empty() ? arg.id : arg.names.front()));
+    }
+  return result;
+}
+} // namespace cliargs
+
 namespace {
-using PR = klyspec::ParseResult;
+using PR = cliargs::ParseResult;
 
 std::string opt(const PR &result, const std::string &key, const std::string &fallback = {}) {
   auto it = result.values.find(key);
@@ -80,29 +150,18 @@ fs::path repo_path(const fs::path &relative) {
   return relative;
 }
 
-klyspec::ArgumentSpec make_flag(std::string id, std::vector<std::string> names) {
-  klyspec::ArgumentSpec spec;
-  spec.id = std::move(id);
-  spec.names = std::move(names);
-  spec.kind = klyspec::ArgumentKind::flag;
-  spec.value_policy = klyspec::ValuePolicy::none;
-  return spec;
+cliargs::ArgumentSpec make_flag(std::string id, std::vector<std::string> names) {
+  return cliargs::ArgumentSpec{std::move(id), std::move(names), true, false};
 }
 
-klyspec::ArgumentSpec make_option(std::string id, std::vector<std::string> names, bool required = false) {
-  klyspec::ArgumentSpec spec;
-  spec.id = std::move(id);
-  spec.names = std::move(names);
-  spec.kind = klyspec::ArgumentKind::repeatable;
-  spec.value_policy = klyspec::ValuePolicy::required;
-  spec.required = required;
-  return spec;
+cliargs::ArgumentSpec make_option(std::string id, std::vector<std::string> names, bool required = false) {
+  return cliargs::ArgumentSpec{std::move(id), std::move(names), false, required};
 }
 
-klyspec::Registry build_registry() {
-  klyspec::Registry registry;
-  auto add_command = [&](const std::string &name, std::initializer_list<klyspec::ArgumentSpec> args) {
-    registry.register_command({name, {}, {}, {}});
+cliargs::Registry build_registry() {
+  cliargs::Registry registry;
+  auto add_command = [&](const std::string &name, std::initializer_list<cliargs::ArgumentSpec> args) {
+    registry.register_command({name});
     for (const auto &arg : args) registry.register_argument(name, arg);
   };
 
@@ -184,13 +243,24 @@ klyspec::Registry build_registry() {
   });
 
   add_command("run", {global_config, make_option("name", {"-n", "--name"}, true), make_option("env", {"-e", "--env"}), make_option("workdir", {"-w", "--workdir"}), make_option("timeout", {"-t", "--timeout"}), global_dry_run, global_help});
+
+  add_command("scaffold", {
+    make_option("dir", {"--dir"}, true),
+    make_option("manifest", {"--manifest"}),
+    make_flag("features", {"--features"}),
+    make_option("project", {"-p", "--project"}),
+    make_option("project-version", {"-V", "--project-version"}),
+    make_flag("overwrite", {"--overwrite"}),
+    make_flag("yes", {"-y", "--yes"}),
+    global_help
+  });
   return registry;
 }
 
 void print_help(std::string_view command = {}) {
   if (command.empty()) {
     std::cout << "ezdox-cli <command> [options]\n"
-              << "commands: bundle config doctor find generate help install paths run version\n";
+              << "commands: bundle config doctor find generate help install paths run scaffold version\n";
     return;
   }
   std::cout << "ezdox-cli " << command << " [options]\n";
@@ -218,8 +288,7 @@ int main(int argc, char **argv) {
     for (int index = start; index < argc; ++index) args.emplace_back(argv[index]);
 
     auto registry = build_registry();
-    klyspec::KlyCLIService cli(registry);
-    auto parsed = cli.parse(cmd, args);
+    auto parsed = cliargs::parse(registry, cmd, args);
     if (!parsed.ok) {
       for (const auto &diagnostic : parsed.diagnostics) std::cerr << diagnostic << "\n";
       return 3;
@@ -268,6 +337,29 @@ int main(int argc, char **argv) {
       if (out.empty()) throw std::runtime_error("--out required");
       if (fs::exists(out) && !(has(parsed, "overwrite") || has(parsed, "yes"))) throw std::runtime_error("output exists; use --overwrite");
       ezdox::write_config(config, out, opt(parsed, "format", "yaml"));
+      std::cout << out << "\n";
+      return 0;
+    }
+
+    if (cmd == "scaffold") {
+      auto dir = fs::path(opt(parsed, "dir"));
+      if (dir.empty()) throw std::runtime_error("--dir required");
+      std::string manifest = opt(parsed, "manifest", "yaml");
+      if (manifest != "yaml" && manifest != "json" && manifest != "yml")
+        throw std::runtime_error("--manifest must be yaml or json");
+      std::string fmt = (manifest == "json") ? "json" : "yaml";
+      ezdox::Config config = ezdox::default_config();
+      config.project = opt(parsed, "project", config.project);
+      config.version = opt(parsed, "project-version", config.version);
+      if (has(parsed, "features")) {
+        config.commands["build"] = "ezdox-cli generate -C " + (dir / ("EZDox." + fmt)).string() + " -O build/docs";
+        config.pipelines["publish"] = {"build", "echo publish"};
+      }
+      fs::create_directories(dir);
+      auto out = dir / ("EZDox." + fmt);
+      if (fs::exists(out) && !(has(parsed, "overwrite") || has(parsed, "yes")))
+        throw std::runtime_error("output exists; use --overwrite");
+      ezdox::write_config(config, out, fmt);
       std::cout << out << "\n";
       return 0;
     }

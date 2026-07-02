@@ -100,13 +100,19 @@ int main() {
   ezdox::generate(c, tmp/"gen");
   CHECK(fs::exists(tmp/"gen"/"html"/"index.html"));
 
+  // Bundle build/install/inspect are stubbed out (no zip backend): they must throw,
+  // while list/remove still operate on the bundles directory directly.
   write(tmp/"bundle-src"/"file.txt", "data");
-  ezdox::build_bundle(tmp/"bundle-src", tmp/"bundle.ezb", "b", "1", "d");
-  CHECK(fs::exists(tmp/"bundle.ezb"));
-  auto entries = ezdox::inspect_bundle(tmp/"bundle.ezb");
-  CHECK(!entries.empty());
-  ezdox::install_bundle(tmp/"bundle.ezb", tmp/"home", true);
-  CHECK(!ezdox::list_bundles(tmp/"home").empty());
+  bool threw = false;
+  try { ezdox::build_bundle(tmp/"bundle-src", tmp/"bundle.ezb", "b", "1", "d"); } catch (const std::exception &) { threw = true; }
+  CHECK(threw);
+  threw = false;
+  try { ezdox::inspect_bundle(tmp/"bundle.ezb"); } catch (const std::exception &) { threw = true; }
+  CHECK(threw);
+  threw = false;
+  try { ezdox::install_bundle(tmp/"bundle.ezb", tmp/"home", true); } catch (const std::exception &) { threw = true; }
+  CHECK(threw);
+  CHECK(ezdox::list_bundles(tmp/"home").empty());
   ezdox::remove_bundle("bundle", tmp/"home");
   CHECK(ezdox::list_bundles(tmp/"home").empty());
 

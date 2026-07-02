@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/my-schema.json",
+  "title": "My Object",
+  "description": "Describes a JSON object.",
+
+  "type": "object",
+
+  "properties": {
+  },
+
+  "required": [
+  ],
+
+  "additionalProperties": false
+}

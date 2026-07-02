@@ -5,7 +5,7 @@ name: EZDox CLI (Doxygen compatibility)
 description: >
   Command manifest that exposes ezdox-cli subcommands, arguments, environment, and integration points. Provides bundle management, config scaffolding/validation, documentation generation for targets/markups, and execution of commands/pipelines defined in EZDox config files. Imports Doxygen command semantics alongside EZDox markup/target extensions.
 
-homepage: https://ezdox.dev
+homepage: https://github.com/Chubek/EZDox
 executable:
   command: ezdox-cli
   aliases: [ezdox]
@@ -41,19 +41,13 @@ env:
 files:
   config:
     # Accept all listed formats; 'yam' supported for short YAML.
-    formats: ["yam", "yaml", "json", "sexp", "xml"]
+    formats: ["yaml", "json"]
     names:
       - "EZDox.yaml"
-      - "EZDox.yam"
       - "EZDox.json"
-      - "EZDox.sexp"
-      - "EZDox.xml"
     search_order:
       - "./EZDox.yaml"
-      - "./EZDox.yam"
       - "./EZDox.json"
-      - "./EZDox.sexp"
-      - "./EZDox.xml"
       - "${EZDOX_HOME}/projects/${PWD}/EZDox.yaml"
   bundles:
     install_root: "${EZDOX_HOME}"
@@ -163,11 +157,11 @@ commands:
     description: Scaffold, validate, print, and run commands defined in EZDox config.
     subcommands:
       scaffold:
-        usage: "ezdox-cli config scaffold --format <yam|yaml|json|sexp|xml> --out <path> [options]"
+        usage: "ezdox-cli config scaffold --format <yaml|json> --out <path> [options]"
         options:
           - names: ["-f", "--format"]
             type: enum
-            values: ["yam", "yaml", "json", "sexp", "xml"]
+            values: ["yam", "yaml"]
             required: true
           - names: ["-o", "--out"]
             type: path
@@ -198,6 +192,9 @@ commands:
           - names: ["-y", "--yes"]
             type: bool
             description: Do not prompt before overwriting.
+          - names: ["--validate"]
+            type: path
+            description: Uses valijason to validate config file
       validate:
         usage: "ezdox-cli config validate -C <EZDox.*> [--json] [--strict]"
         options:

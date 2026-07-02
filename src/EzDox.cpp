@@ -1,7 +1,7 @@
 #include "EzDox.hpp"
 
-#include "SerdeTk.hpp"
-#include "MiniZIP.hpp"
+#include <nlohmann/json.hpp>
+#include <yaml-cpp/yaml.h>
 
 #include <algorithm>
 #include <cctype>
@@ -301,69 +301,187 @@ std::vector<std::string> split_words(std::string_view s) {
   if (!cur.empty()) out.push_back(cur);
   return out;
 }
-std::vector<std::string> value_strings(const serdetk::Value &v) {
+enum class ConfigFormat { yaml, json };
+
+ConfigFormat config_format_for(std::string ext_or_name) {
+  ext_or_name = lower(ext_or_name);
+  if (!ext_or_name.empty() && ext_or_name.front() == '.') ext_or_name.erase(0, 1);
+  if (ext_or_name == "yam" || ext_or_name == "yaml" || ext_or_name == "yml") return ConfigFormat::yaml;
+  if (ext_or_name == "json") return ConfigFormat::json;
+  throw std::runtime_error("unsupported config format '" + ext_or_name + "'; use yaml or json");
+}
+
+// --- nlohmann (JSON) helpers, used by config_from_json ---
+std::vector<std::string> json_value_strings(const nlohmann::json &v) {
   std::vector<std::string> out;
-  if (v.is_string()) out.push_back(v.as_string());
-  else if (v.is_array()) for (const auto &x : v.as_array().items) if (x.is_string()) out.push_back(x.as_string());
+  if (v.is_string()) out.push_back(v.get<std::string>());
+  else if (v.is_array()) for (const auto &x : v) if (x.is_string()) out.push_back(x.get<std::string>());
   return out;
 }
-std::string scalar_string(const serdetk::Object &o, const std::string &k, std::string fallback = {}) {
-  if (!o.contains(k)) return fallback;
+std::string json_scalar(const nlohmann::json &o, const std::string &k, std::string fallback = {}) {
+  if (!o.is_object() || !o.contains(k)) return fallback;
   const auto &v = o.at(k);
-  if (v.is_string()) return v.as_string();
-  if (v.is_int()) return std::to_string(std::get<std::int64_t>(v.data));
-  if (v.is_uint()) return std::to_string(std::get<std::uint64_t>(v.data));
+  if (v.is_string()) return v.get<std::string>();
+  if (v.is_number_unsigned()) return std::to_string(v.get<std::uint64_t>());
+  if (v.is_number_integer()) return std::to_string(v.get<std::int64_t>());
+  if (v.is_boolean()) return v.get<bool>() ? "true" : "false";
   return fallback;
 }
-std::vector<fs::path> path_list(const serdetk::Object &o, std::initializer_list<const char*> keys) {
+std::vector<fs::path> json_path_list(const nlohmann::json &o, std::initializer_list<const char *> keys) {
   std::vector<fs::path> out;
-  for (auto *k : keys) if (o.contains(k)) for (auto &s : value_strings(o.at(k))) out.emplace_back(s);
+  for (auto *k : keys) if (o.contains(k)) for (auto &s : json_value_strings(o.at(k))) out.emplace_back(s);
   return out;
 }
-std::vector<std::string> string_list(const serdetk::Object &o, std::initializer_list<const char*> keys) {
+std::vector<std::string> json_string_list(const nlohmann::json &o, std::initializer_list<const char *> keys) {
   std::vector<std::string> out;
-  for (auto *k : keys) if (o.contains(k)) for (auto &s : value_strings(o.at(k))) out.push_back(s);
+  for (auto *k : keys) if (o.contains(k)) for (auto &s : json_value_strings(o.at(k))) out.push_back(s);
   return out;
 }
-const serdetk::CompiledFormat &format_for(std::string ext_or_name) {
-  ext_or_name = lower(ext_or_name);
-  if (ext_or_name == "yam" || ext_or_name == "yaml" || ext_or_name == ".yam" || ext_or_name == ".yaml" || ext_or_name == ".yml") return serdetk::yaml::format();
-  if (ext_or_name == "json" || ext_or_name == ".json") return serdetk::json::format();
-  if (ext_or_name == "xml" || ext_or_name == ".xml") return serdetk::xml::format();
-  if (ext_or_name == "sexp" || ext_or_name == "sexpr" || ext_or_name == ".sexp" || ext_or_name == ".sexpr") return serdetk::sexpr::format();
-  return serdetk::yaml::format();
-}
-serdetk::Document config_doc(const Config &c) {
-  auto root = std::make_shared<serdetk::Object>();
-  root->set("project", c.project); root->set("version", c.version);
-  if (!c.frontpage.empty()) root->set("frontpage", c.frontpage.generic_string());
-  if (!c.manual.empty()) root->set("manual", c.manual.generic_string());
-  auto add_array = [&](const char *k, const auto &xs) {
-    auto a = std::make_shared<serdetk::Array>();
-    for (const auto &x : xs) a->push(x.string());
-    root->set(k, a);
-  };
-  auto add_sarray = [&](const char *k, const std::vector<std::string> &xs) {
-    auto a = std::make_shared<serdetk::Array>();
-    for (const auto &x : xs) a->push(x);
-    root->set(k, a);
-  };
-  add_array("sources", c.sources); add_array("includes", c.includes); add_array("excludes", c.excludes);
-  add_sarray("targets", c.targets); add_sarray("markups", c.markups);
-  auto cmds = std::make_shared<serdetk::Object>();
-  for (auto &[k,v] : c.commands) cmds->set(k, v);
-  root->set("commands", cmds);
-  auto pipes = std::make_shared<serdetk::Object>();
-  for (auto &[k,v] : c.pipelines) {
-    auto a = std::make_shared<serdetk::Array>();
-    for (auto &step : v) a->push(step);
-    pipes->set(k, a);
+
+// --- yaml-cpp helpers, used by config_from_yaml ---
+std::vector<std::string> yaml_value_strings(const YAML::Node &v) {
+  std::vector<std::string> out;
+  if (v) {
+    if (v.IsScalar()) out.push_back(v.as<std::string>());
+    else if (v.IsSequence()) for (const auto &x : v) if (x.IsScalar()) out.push_back(x.as<std::string>());
   }
-  root->set("pipelines", pipes);
-  auto env = std::make_shared<serdetk::Object>();
-  for (auto &[k,v] : c.environment) env->set(k, v);
-  root->set("environment", env);
-  serdetk::Document d; d.root = root; return d;
+  return out;
+}
+std::string yaml_scalar(const YAML::Node &o, const std::string &k, std::string fallback = {}) {
+  if (!o || !o[k]) return fallback;
+  const auto &v = o[k];
+  return v.IsScalar() ? v.as<std::string>() : fallback;
+}
+std::vector<fs::path> yaml_path_list(const YAML::Node &o, std::initializer_list<const char *> keys) {
+  std::vector<fs::path> out;
+  for (auto *k : keys) if (o[k]) for (auto &s : yaml_value_strings(o[k])) out.emplace_back(s);
+  return out;
+}
+std::vector<std::string> yaml_string_list(const YAML::Node &o, std::initializer_list<const char *> keys) {
+  std::vector<std::string> out;
+  for (auto *k : keys) if (o[k]) for (auto &s : yaml_value_strings(o[k])) out.push_back(s);
+  return out;
+}
+
+nlohmann::ordered_json config_to_json(const Config &c) {
+  nlohmann::ordered_json root;
+  root["project"] = c.project;
+  root["version"] = c.version;
+  if (!c.frontpage.empty()) root["frontpage"] = c.frontpage.generic_string();
+  if (!c.manual.empty()) root["manual"] = c.manual.generic_string();
+  auto path_array = [](const std::vector<fs::path> &xs) {
+    nlohmann::ordered_json a = nlohmann::ordered_json::array();
+    for (const auto &x : xs) a.push_back(x.string());
+    return a;
+  };
+  root["sources"] = path_array(c.sources);
+  root["includes"] = path_array(c.includes);
+  root["excludes"] = path_array(c.excludes);
+  root["targets"] = c.targets;
+  root["markups"] = c.markups;
+  nlohmann::ordered_json commands = nlohmann::ordered_json::object();
+  for (auto &[k, v] : c.commands) commands[k] = v;
+  root["commands"] = commands;
+  nlohmann::ordered_json pipelines = nlohmann::ordered_json::object();
+  for (auto &[k, v] : c.pipelines) pipelines[k] = v;
+  root["pipelines"] = pipelines;
+  nlohmann::ordered_json environment = nlohmann::ordered_json::object();
+  for (auto &[k, v] : c.environment) environment[k] = v;
+  root["environment"] = environment;
+  return root;
+}
+
+YAML::Node config_to_yaml(const Config &c) {
+  YAML::Node root;
+  root["project"] = c.project;
+  root["version"] = c.version;
+  if (!c.frontpage.empty()) root["frontpage"] = c.frontpage.generic_string();
+  if (!c.manual.empty()) root["manual"] = c.manual.generic_string();
+  for (const auto &s : c.sources) root["sources"].push_back(s.string());
+  for (const auto &s : c.includes) root["includes"].push_back(s.string());
+  for (const auto &s : c.excludes) root["excludes"].push_back(s.string());
+  for (const auto &t : c.targets) root["targets"].push_back(t);
+  for (const auto &m : c.markups) root["markups"].push_back(m);
+  for (auto &[k, v] : c.commands) root["commands"][k] = v;
+  for (auto &[k, v] : c.pipelines) for (auto &step : v) root["pipelines"][k].push_back(step);
+  for (auto &[k, v] : c.environment) root["environment"][k] = v;
+  return root;
+}
+
+Config config_from_json(const nlohmann::json &o, const fs::path &config_dir) {
+  Config c;
+  if (!o.is_object()) throw std::runtime_error("config root must be an object");
+  auto make_relative = [&](const std::vector<fs::path> &values) {
+    std::vector<fs::path> out;
+    out.reserve(values.size());
+    for (const auto &value : values) out.push_back(value.is_absolute() ? value : config_dir / value);
+    return out;
+  };
+  c.project = json_scalar(o, "project", json_scalar(o, "name", c.project));
+  c.version = json_scalar(o, "version", c.version);
+  auto sources = json_path_list(o, {"sources", "source"});
+  if (!sources.empty()) c.sources = make_relative(sources);
+  c.includes = make_relative(json_path_list(o, {"includes", "include"}));
+  c.excludes = make_relative(json_path_list(o, {"excludes", "exclude"}));
+  auto frontpage = json_scalar(o, "frontpage");
+  c.frontpage = frontpage.empty() ? fs::path{} : config_dir / frontpage;
+  auto manual = json_scalar(o, "manual");
+  c.manual = manual.empty() ? fs::path{} : config_dir / manual;
+  auto targets = json_string_list(o, {"targets", "target"});
+  if (!targets.empty()) c.targets = targets;
+  auto markups = json_string_list(o, {"markups", "markup"});
+  if (!markups.empty()) c.markups = markups;
+  if (o.contains("commands") && o.at("commands").is_object())
+    for (auto it = o.at("commands").begin(); it != o.at("commands").end(); ++it)
+      if (it.value().is_string()) c.commands[it.key()] = it.value().get<std::string>();
+  if (o.contains("pipelines") && o.at("pipelines").is_object()) {
+    for (auto it = o.at("pipelines").begin(); it != o.at("pipelines").end(); ++it) {
+      if (it.value().is_array()) c.pipelines[it.key()] = json_value_strings(it.value());
+      else if (it.value().is_string()) c.pipelines[it.key()] = {it.value().get<std::string>()};
+    }
+  }
+  if (o.contains("environment") && o.at("environment").is_object())
+    for (auto it = o.at("environment").begin(); it != o.at("environment").end(); ++it)
+      if (it.value().is_string()) c.environment[it.key()] = it.value().get<std::string>();
+  return c;
+}
+
+Config config_from_yaml(const YAML::Node &o, const fs::path &config_dir) {
+  Config c;
+  if (!o || !o.IsMap()) throw std::runtime_error("config root must be a mapping");
+  auto make_relative = [&](const std::vector<fs::path> &values) {
+    std::vector<fs::path> out;
+    out.reserve(values.size());
+    for (const auto &value : values) out.push_back(value.is_absolute() ? value : config_dir / value);
+    return out;
+  };
+  c.project = yaml_scalar(o, "project", yaml_scalar(o, "name", c.project));
+  c.version = yaml_scalar(o, "version", c.version);
+  auto sources = yaml_path_list(o, {"sources", "source"});
+  if (!sources.empty()) c.sources = make_relative(sources);
+  c.includes = make_relative(yaml_path_list(o, {"includes", "include"}));
+  c.excludes = make_relative(yaml_path_list(o, {"excludes", "exclude"}));
+  auto frontpage = yaml_scalar(o, "frontpage");
+  c.frontpage = frontpage.empty() ? fs::path{} : config_dir / frontpage;
+  auto manual = yaml_scalar(o, "manual");
+  c.manual = manual.empty() ? fs::path{} : config_dir / manual;
+  auto targets = yaml_string_list(o, {"targets", "target"});
+  if (!targets.empty()) c.targets = targets;
+  auto markups = yaml_string_list(o, {"markups", "markup"});
+  if (!markups.empty()) c.markups = markups;
+  if (auto cmds = o["commands"]; cmds && cmds.IsMap())
+    for (auto it = cmds.begin(); it != cmds.end(); ++it)
+      if (it->second.IsScalar()) c.commands[it->first.as<std::string>()] = it->second.as<std::string>();
+  if (auto pipes = o["pipelines"]; pipes && pipes.IsMap()) {
+    for (auto it = pipes.begin(); it != pipes.end(); ++it) {
+      if (it->second.IsSequence()) c.pipelines[it->first.as<std::string>()] = yaml_value_strings(it->second);
+      else if (it->second.IsScalar()) c.pipelines[it->first.as<std::string>()] = {it->second.as<std::string>()};
+    }
+  }
+  if (auto env = o["environment"]; env && env.IsMap())
+    for (auto it = env.begin(); it != env.end(); ++it)
+      if (it->second.IsScalar()) c.environment[it->first.as<std::string>()] = it->second.as<std::string>();
+  return c;
 }
 bool excluded(const fs::path &p, const std::vector<fs::path> &excludes) {
   const auto s = p.generic_string();
@@ -563,52 +681,44 @@ Paths resolve_paths(const fs::path &home_override) {
 }
 fs::path find_default_config() {
   if (const char *e = std::getenv("EZDOX_CONFIG"); e && fs::exists(e)) return e;
-  for (auto n : {"EZDox.yaml","EZDox.yam","EZDox.json","EZDox.sexp","EZDox.xml"})
+  for (auto n : {"EZDox.yaml", "EZDox.yam", "EZDox.json"})
     if (fs::exists(n)) return n;
   return "EZDox.yaml";
 }
 Config default_config() { return {}; }
 Config load_config(const fs::path &path) {
   auto resolved = resolve_repo_path(path);
-  const auto &fmt = format_for(resolved.extension().string());
-  auto doc = fmt.load_file(resolved);
-  Config c;
-  if (!doc.root.is_object()) throw std::runtime_error("config root must be an object");
-  const auto &o = doc.root.as_object();
   auto config_dir = resolved.parent_path();
-  auto make_relative = [&](const std::vector<fs::path> &values) {
-    std::vector<fs::path> out;
-    out.reserve(values.size());
-    for (const auto &value : values) out.push_back(value.is_absolute() ? value : config_dir / value);
-    return out;
-  };
-  c.project = scalar_string(o, "project", scalar_string(o, "name", c.project));
-  c.version = scalar_string(o, "version", c.version);
-  auto sources = path_list(o, {"sources","source"});
-  if (!sources.empty()) c.sources = make_relative(sources);
-  c.includes = make_relative(path_list(o, {"includes","include"}));
-  c.excludes = make_relative(path_list(o, {"excludes","exclude"}));
-  c.frontpage = scalar_string(o, "frontpage").empty() ? fs::path{} : config_dir / scalar_string(o, "frontpage");
-  c.manual = scalar_string(o, "manual").empty() ? fs::path{} : config_dir / scalar_string(o, "manual");
-  auto targets = string_list(o, {"targets","target"}); if (!targets.empty()) c.targets = targets;
-  auto markups = string_list(o, {"markups","markup"}); if (!markups.empty()) c.markups = markups;
-  if (o.contains("commands") && o.at("commands").is_object())
-    for (auto &[k,v] : o.at("commands").as_object().fields) if (v.is_string()) c.commands[k]=v.as_string();
-  if (o.contains("pipelines") && o.at("pipelines").is_object()) {
-    for (auto &[k,v] : o.at("pipelines").as_object().fields) {
-      if (v.is_array()) c.pipelines[k] = value_strings(v);
-      else if (v.is_string()) c.pipelines[k] = {v.as_string()};
+  std::string text = read_text(resolved);
+  switch (config_format_for(resolved.extension().string())) {
+    case ConfigFormat::json: {
+      nlohmann::json parsed;
+      try { parsed = nlohmann::json::parse(text); }
+      catch (const std::exception &ex) { throw std::runtime_error("invalid JSON config " + resolved.string() + ": " + ex.what()); }
+      return config_from_json(parsed, config_dir);
+    }
+    case ConfigFormat::yaml: {
+      YAML::Node node;
+      try { node = YAML::Load(text); }
+      catch (const std::exception &ex) { throw std::runtime_error("invalid YAML config " + resolved.string() + ": " + ex.what()); }
+      return config_from_yaml(node, config_dir);
     }
   }
-  if (o.contains("environment") && o.at("environment").is_object())
-    for (auto &[k,v] : o.at("environment").as_object().fields) if (v.is_string()) c.environment[k]=v.as_string();
-  return c;
+  return {};
 }
 void write_config(const Config &config, const fs::path &path, std::string_view format) {
   write_text(path, dump_config(config, format.empty() ? path.extension().string() : format));
 }
 std::string dump_config(const Config &config, std::string_view format) {
-  return format_for(std::string(format)).dump_string(config_doc(config));
+  switch (config_format_for(std::string(format))) {
+    case ConfigFormat::json: return config_to_json(config).dump(2);
+    case ConfigFormat::yaml: {
+      YAML::Emitter out;
+      out << config_to_yaml(config);
+      return std::string(out.c_str());
+    }
+  }
+  return {};
 }
 std::vector<std::string> validate_config(const Config &config) {
   std::vector<std::string> e;
@@ -833,23 +943,12 @@ void generate(const Config &config, const fs::path &output_dir) {
   for (auto &t : config.targets) render_target(t, model, output_dir / lower(t));
 }
 void build_bundle(const fs::path &source, const fs::path &output, const std::string &name, const std::string &version, const std::string &description) {
-  if (!fs::is_directory(source)) throw std::runtime_error("bundle source is not a directory");
-  fs::path tmp = source/".ezdox-bundle.yaml";
-  write_text(tmp, "name: "+(name.empty()?source.filename().string():name)+"\nversion: "+(version.empty()?"0.1.0":version)+"\ndescription: "+description+"\n");
-  auto z = minizip::api::zipper::make_zipper().set_archive_name(output.filename().string()).set_destination(output.parent_path().empty()?fs::path("."):output.parent_path()).deterministic(true).overwrite_policy(minizip::api::overwrite::Replace);
-  z.add_directory(source);
-  auto r = z.build();
-  fs::remove(tmp);
-  if (!r.ok()) throw std::runtime_error(r.message);
+  (void)source; (void)output; (void)name; (void)version; (void)description;
+  throw std::runtime_error("bundle build is not implemented: no zip backend is configured");
 }
 void install_bundle(const fs::path &bundle, const fs::path &home, bool force) {
-  auto opened = minizip::api::extractor::open(bundle);
-  if (!opened.ok()) throw std::runtime_error(opened.message());
-  auto dest = (home.empty()?resolve_paths().home:home)/"bundles"/bundle.stem();
-  if (fs::exists(dest) && force) fs::remove_all(dest);
-  if (fs::exists(dest) && !force) throw std::runtime_error("bundle already installed: "+dest.string());
-  auto r = opened.value().extract_all_to(dest);
-  if (!r.ok()) throw std::runtime_error(r.message);
+  (void)bundle; (void)home; (void)force;
+  throw std::runtime_error("bundle install is not implemented: no zip backend is configured");
 }
 std::vector<fs::path> list_bundles(const fs::path &home) {
   std::vector<fs::path> out; auto dir=(home.empty()?resolve_paths().home:home)/"bundles";
@@ -860,11 +959,8 @@ void remove_bundle(const std::string &name, const fs::path &home) {
   fs::remove_all((home.empty()?resolve_paths().home:home)/"bundles"/name);
 }
 std::vector<std::string> inspect_bundle(const fs::path &bundle) {
-  auto opened = minizip::api::extractor::open(bundle);
-  if (!opened.ok()) throw std::runtime_error(opened.message());
-  std::vector<std::string> out;
-  for (auto &e : opened.value().list_entries()) out.push_back(e.meta.logical_path);
-  return out;
+  (void)bundle;
+  throw std::runtime_error("bundle inspect is not implemented: no zip backend is configured");
 }
 int run_named(const Config &config, const std::string &name, bool dry_run, const fs::path &workdir) {
   RunOptions options; options.dry_run = dry_run; options.workdir = workdir;
