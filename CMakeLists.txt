@@ -90,4 +90,8 @@ if(EZDOX_BUILD_TESTS)
   add_test(NAME cli-version COMMAND ezdox-cli version)
   add_test(NAME cli-help COMMAND ezdox-cli help)
   add_test(NAME cli-paths COMMAND ezdox-cli paths)
+  # A global option before the subcommand (the documented form) must be accepted,
+  # not rejected as "unknown command". Guards the leading-global pre-scan.
+  add_test(NAME cli-leading-global COMMAND ezdox-cli --color never version)
+  set_tests_properties(cli-leading-global PROPERTIES PASS_REGULAR_EXPRESSION "EZDox")
 endif()

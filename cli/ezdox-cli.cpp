@@ -1,15 +1,90 @@
 #include "EzDox.hpp"
 
+#include <cctype>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
+#include <cstdlib>
+#include <cstdio>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
+
+namespace {
+
+enum class ColorMode { auto_mode, always, never };
+
+struct Pretty {
+  ColorMode color_mode = ColorMode::auto_mode;
+  bool quiet = false;
+  int verbose = 0;
+  // mutable: emit() receives Pretty by const-ref (it holds output *settings*),
+  // but writing to the log stream is an implementation side effect, not a change
+  // to the logical configuration the const-ref contract promises.
+  mutable std::ofstream log_file;
+  bool has_log_file = false;
+
+  bool use_color() const {
+#ifdef _WIN32
+    return color_mode == ColorMode::always;
+#else
+    if (color_mode == ColorMode::always) return true;
+    if (color_mode == ColorMode::never) return false;
+    return ::isatty(fileno(stdout)) && ::isatty(fileno(stderr));
+#endif
+  }
+};
+
+const char *color_reset = "\033[0m";
+const char *color_red = "\033[31m";
+const char *color_cyan = "\033[36m";
+
+std::string colorize(std::string_view text, std::string_view style, bool enabled) {
+  if (!enabled) return std::string(text);
+  return std::string(style) + std::string(text) + color_reset;
+}
+
+void emit(std::ostream &out, const Pretty &pretty, const std::string &message, std::string_view style = {}, bool suppress_when_quiet = true) {
+  if (suppress_when_quiet && pretty.quiet) return;
+  if (style.empty()) out << message;
+  else out << colorize(message, style, pretty.use_color());
+  if (pretty.has_log_file) {
+    pretty.log_file << message << "\n";
+  }
+}
+
+void emit_line(std::ostream &out, const Pretty &pretty, const std::string &message, std::string_view style = {}, bool suppress_when_quiet = true) {
+  if (suppress_when_quiet && pretty.quiet) return;
+  emit(out, pretty, message, style, suppress_when_quiet);
+  out << "\n";
+}
+
+void emit_error(const Pretty &pretty, const std::string &message) {
+  emit_line(std::cerr, pretty, "error: " + message, color_red);
+}
+
+void emit_info(const Pretty &pretty, const std::string &message) {
+  emit_line(std::cout, pretty, "info: " + message, color_cyan);
+}
+
+std::optional<ColorMode> parse_color_setting(const std::string &value) {
+  if (value == "auto") return ColorMode::auto_mode;
+  if (value == "always") return ColorMode::always;
+  if (value == "never") return ColorMode::never;
+  return std::nullopt;
+}
+
+}
 
 // Minimal hand-rolled CLI argument parser, replacing the removed Klyspec dependency.
 // Supports named commands with repeatable options and boolean flags, matching the
@@ -99,6 +174,11 @@ std::vector<std::string> vals(const PR &result, const std::string &key) {
   return it == result.values.end() ? std::vector<std::string>{} : it->second;
 }
 
+int count(const PR &result, const std::string &key) {
+  auto it = result.values.find(key);
+  return it == result.values.end() ? 0 : static_cast<int>(it->second.size());
+}
+
 std::vector<fs::path> to_paths(const std::vector<std::string> &values) {
   std::vector<fs::path> out;
   out.reserve(values.size());
@@ -160,7 +240,7 @@ cliargs::ArgumentSpec make_option(std::string id, std::vector<std::string> names
 
 cliargs::Registry build_registry() {
   cliargs::Registry registry;
-  auto add_command = [&](const std::string &name, std::initializer_list<cliargs::ArgumentSpec> args) {
+  auto add_command = [&](const std::string &name, const std::vector<cliargs::ArgumentSpec> &args) {
     registry.register_command({name});
     for (const auto &arg : args) registry.register_argument(name, arg);
   };
@@ -170,14 +250,47 @@ cliargs::Registry build_registry() {
   const auto global_help = make_flag("help", {"-h", "--help"});
   const auto global_version = make_flag("version", {"--version"});
   const auto global_dry_run = make_flag("dry-run", {"--dry-run"});
+  const auto global_color = make_option("color", {"--color"});
+  const auto global_jobs = make_option("jobs", {"-j", "--jobs"});
+  const auto global_verbose = make_flag("verbose", {"-v", "--verbose"});
+  const auto global_quiet = make_flag("quiet", {"-q", "--quiet"});
+  const auto global_log_file = make_option("log-file", {"--log-file"});
 
-  add_command("help", {global_help, global_version});
-  add_command("version", {make_flag("long", {"--long"}), global_help});
-  add_command("paths", {global_home, make_flag("all", {"--all"}), make_flag("home-path", {"--home"}), make_flag("bundles", {"--bundles"}), make_flag("markups", {"--markups"}), make_flag("targets", {"--targets"}), make_flag("cache", {"--cache"}), make_flag("config-path", {"--config"}), global_help});
-  add_command("doctor", {make_flag("fix", {"--fix"}), global_help});
+  auto base_command = [&](bool include_config_home = false, bool include_logical_config = true) {
+    std::vector<cliargs::ArgumentSpec> args;
+    args.push_back(global_help);
+    args.push_back(global_version);
+    args.push_back(global_color);
+    args.push_back(global_jobs);
+    args.push_back(global_verbose);
+    args.push_back(global_quiet);
+    args.push_back(global_log_file);
+    args.push_back(global_dry_run);
+    if (include_config_home) {
+      args.push_back(global_config);
+      args.push_back(global_home);
+    } else if (include_logical_config) {
+      args.push_back(global_config);
+    }
+    return args;
+  };
+  auto add_with_common = [&](const std::string &name, const std::vector<cliargs::ArgumentSpec> &specific, bool include_config_home = false, bool include_logical_config = true) {
+    auto args = base_command(include_config_home, include_logical_config);
+    for (const auto &argument : specific) args.push_back(argument);
+    add_command(name, args);
+  };
 
-  add_command("config-scaffold", {
-    make_option("format", {"-f", "--format"}),
+  add_with_common("help", {}, false, false);
+  add_with_common("version", {make_flag("long", {"--long"})}, false, false);
+  add_with_common(
+      "paths", {global_home, make_flag("all", {"--all"}),
+                make_flag("home-path", {"--home"}), make_flag("bundles", {"--bundles"}), make_flag("markups", {"--markups"}),
+                make_flag("targets", {"--targets"}), make_flag("cache", {"--cache"}), make_flag("config-path", {"--config"})},
+      false, false);
+  add_with_common("doctor", {make_flag("fix", {"--fix"})}, false, false);
+
+  add_with_common("config-scaffold", {
+    make_option("format", {"-f", "--format"}, true),
     make_option("out", {"-o", "--out"}, true),
     make_option("project", {"-p", "--project"}),
     make_option("project-version", {"-V", "--project-version"}),
@@ -189,39 +302,39 @@ cliargs::Registry build_registry() {
     make_flag("with-commands", {"--with-commands"}),
     make_flag("with-pipelines", {"--with-pipelines"}),
     make_flag("overwrite", {"--overwrite"}),
-    make_flag("yes", {"-y", "--yes"}),
-    global_help
-  });
-  add_command("config-validate", {global_config, make_flag("json", {"--json"}), global_help});
-  add_command("config-print", {global_config, make_option("key", {"--key"}), global_help});
-  add_command("config-run", {global_config, make_option("name", {"-n", "--name"}, true), make_option("env", {"-e", "--env"}), make_option("workdir", {"-w", "--workdir"}), make_option("timeout", {"-t", "--timeout"}), global_dry_run, global_help});
+    make_flag("yes", {"-y", "--yes"})},
+      false, false);
+  add_with_common("config-validate", {make_flag("json", {"--json"})}, false, true);
+  add_with_common("config-print", {make_option("key", {"--key"})}, false, true);
+  add_with_common("config-run", {make_option("name", {"-n", "--name"}, true), make_option("env", {"-e", "--env"}), make_option("workdir", {"-w", "--workdir"}), make_option("timeout", {"-t", "--timeout"})}, false, true);
 
-  add_command("bundle-build", {
+  add_with_common("bundle-build", {
     make_option("source", {"-s", "--source"}, true),
     make_option("output", {"-o", "--output"}, true),
     make_option("name", {"-n", "--name"}),
     make_option("version", {"-V", "--version"}),
-    make_option("description", {"-d", "--description"}),
-    global_help
-  });
-  add_command("bundle-install", {make_option("bundle", {"-b", "--bundle"}, true), global_home, make_flag("force", {"--force"}), make_flag("replace", {"--replace"}), global_help});
-  add_command("bundle-list", {global_home, make_flag("long", {"--long"}), global_help});
-  add_command("bundle-remove", {make_option("name", {"-n", "--name"}, true), global_home, make_flag("yes", {"-y", "--yes"}), global_help});
-  add_command("bundle-inspect", {make_option("bundle", {"-b", "--bundle"}, true), make_flag("json", {"--json"}), global_help});
+    make_option("description", {"-d", "--description"})},
+    false, false);
+  add_with_common("bundle-install", {make_option("bundle", {"-b", "--bundle"}, true),
+                                     make_option("home", {"-H", "--home"}),
+                                     make_flag("force", {"--force"}),
+                                     make_flag("replace", {"--replace"})},
+                                     false, false);
+  add_with_common("bundle-list", {make_option("home", {"-H", "--home"}), make_flag("long", {"--long"})}, false, false);
+  add_with_common("bundle-remove", {make_option("name", {"-n", "--name"}, true), make_option("home", {"-H", "--home"}), make_flag("yes", {"-y", "--yes"})}, false, false);
+  add_with_common("bundle-inspect", {make_option("bundle", {"-b", "--bundle"}, true), make_flag("json", {"--json"})}, false, false);
 
-  add_command("find", {
+  add_with_common("find", {
     make_option("source", {"-S", "--source"}, true),
     make_option("exclude", {"-E", "--exclude"}),
     make_option("glob", {"-g", "--glob"}),
     make_option("command", {"-c", "--command"}),
     make_flag("json", {"-J", "--json"}),
     make_flag("summary", {"--summary"}),
-    make_flag("count", {"--count"}),
-    global_help
-  });
+    make_flag("count", {"--count"})},
+    false, false);
 
-  add_command("generate", {
-    global_config,
+  add_with_common("generate", {
     make_option("source", {"-S", "--source"}),
     make_option("include", {"-I", "--include"}),
     make_option("exclude", {"-E", "--exclude"}),
@@ -230,56 +343,141 @@ cliargs::Registry build_registry() {
     make_option("markups", {"-m", "--markups"}),
     make_option("template", {"--template"}),
     make_flag("clean", {"--clean"}),
+    make_flag("strict", {"--strict"}),
+    make_flag("doxygen-compat", {"--doxygen-compat"}),
     make_flag("profile", {"--profile"}),
-    global_help
-  });
+  }, false, true);
 
-  add_command("install", {
+  add_with_common("install", {
     make_option("output", {"-O", "--output"}, true),
     make_option("dest", {"-d", "--dest"}, true),
     make_option("mode", {"--mode"}),
-    make_flag("update", {"-u", "--update"}),
-    global_help
-  });
+    make_flag("update", {"-u", "--update"})},
+    false, false);
 
-  add_command("run", {global_config, make_option("name", {"-n", "--name"}, true), make_option("env", {"-e", "--env"}), make_option("workdir", {"-w", "--workdir"}), make_option("timeout", {"-t", "--timeout"}), global_dry_run, global_help});
+  add_with_common("run", {make_option("name", {"-n", "--name"}, true), make_option("env", {"-e", "--env"}), make_option("workdir", {"-w", "--workdir"}), make_option("timeout", {"-t", "--timeout"})}, false, true);
 
-  add_command("scaffold", {
+  add_with_common("scaffold", {
     make_option("dir", {"--dir"}, true),
     make_option("manifest", {"--manifest"}),
     make_flag("features", {"--features"}),
     make_option("project", {"-p", "--project"}),
     make_option("project-version", {"-V", "--project-version"}),
     make_flag("overwrite", {"--overwrite"}),
-    make_flag("yes", {"-y", "--yes"}),
-    global_help
-  });
+      make_flag("yes", {"-y", "--yes"})},
+      false, false);
   return registry;
 }
 
-void print_help(std::string_view command = {}) {
+void apply_pretty_from_env(Pretty &pretty, const PR &parsed) {
+  std::string mode = opt(parsed, "color");
+  if (mode.empty()) {
+    if (const char *env_mode = std::getenv("EZDOX_COLOR")) mode = env_mode;
+  }
+  if (const auto parsed_mode = parse_color_setting(mode); parsed_mode.has_value()) {
+    pretty.color_mode = parsed_mode.value();
+  } else if (!mode.empty()) {
+    throw std::invalid_argument("invalid color mode, expected auto|always|never");
+  }
+  pretty.quiet = has(parsed, "quiet");
+  pretty.verbose = count(parsed, "verbose");
+  if (has(parsed, "log-file")) {
+    pretty.log_file.open(opt(parsed, "log-file"), std::ios::app);
+    if (!pretty.log_file) throw std::runtime_error("failed to open log file: " + opt(parsed, "log-file"));
+    pretty.has_log_file = true;
+  }
+}
+
+void print_help(std::string_view command = {}, const Pretty &pretty = {}) {
   if (command.empty()) {
-    std::cout << "ezdox-cli <command> [options]\n"
-              << "commands: bundle config doctor find generate help install paths run scaffold version\n";
+    emit_line(std::cout, pretty, colorize("ezdox-cli", color_cyan, pretty.use_color()) + " <command> [options]");
+    emit_line(std::cout, pretty, "commands: bundle config doctor find generate help install paths run scaffold version");
+    emit_line(std::cout, pretty, "Tip: pass ", "", false); 
+    emit_line(std::cout, pretty, "  --color always/auto/never", color_cyan, false);
     return;
   }
-  std::cout << "ezdox-cli " << command << " [options]\n";
+  emit_line(std::cout, pretty, colorize("ezdox-cli " + std::string(command), color_cyan, pretty.use_color()) + " [options]");
+}
+
+void print_error_diagnostics(const Pretty &pretty, const PR &parsed) {
+  for (const auto &diagnostic : parsed.diagnostics) emit_error(pretty, diagnostic);
 }
 
 } // namespace
 
+// Global options may appear before the subcommand (the canonical form shown in
+// the docs, e.g. `ezdox-cli --color always config validate`). The per-command
+// parser only ever sees tokens from the subcommand onward, so we pre-scan the
+// leading globals here and merge them into the parse result afterwards.
+// help/version are intentionally NOT consumed, so they can still act as the
+// command token (`ezdox-cli --help`, `ezdox-cli --version`).
+struct LeadingGlobals {
+  std::map<std::string, std::vector<std::string>> values;
+  int command_index = 0;  // argv index of the subcommand; argc when there is none
+};
+
+LeadingGlobals collect_leading_globals(int argc, char **argv) {
+  const std::map<std::string, std::string> flags = {
+      {"--dry-run", "dry-run"}, {"-v", "verbose"}, {"--verbose", "verbose"},
+      {"-q", "quiet"}, {"--quiet", "quiet"},
+  };
+  const std::map<std::string, std::string> value_options = {
+      {"--color", "color"}, {"-C", "config"}, {"--config", "config"},
+      {"-H", "home"}, {"--home", "home"}, {"-j", "jobs"}, {"--jobs", "jobs"},
+      {"--log-file", "log-file"},
+  };
+
+  LeadingGlobals out;
+  out.command_index = argc;
+  for (int index = 1; index < argc; ++index) {
+    std::string token = argv[index];
+    if (token == "--") { out.command_index = index + 1; return out; }
+    if (token.empty() || token.front() != '-') { out.command_index = index; return out; }
+
+    std::string name = token, inline_value;
+    bool has_inline = false;
+    if (auto eq = token.find('='); eq != std::string::npos) {
+      name = token.substr(0, eq);
+      inline_value = token.substr(eq + 1);
+      has_inline = true;
+    }
+
+    if (auto it = flags.find(name); it != flags.end()) {
+      out.values[it->second].push_back(has_inline ? inline_value : "");
+      continue;
+    }
+    if (auto it = value_options.find(name); it != value_options.end()) {
+      std::string value;
+      if (has_inline) value = inline_value;
+      else if (index + 1 < argc) value = argv[++index];
+      else { out.command_index = argc; return out; }  // dangling value: nothing follows
+      out.values[it->second].push_back(value);
+      continue;
+    }
+
+    out.command_index = index;  // first non-global token is the subcommand
+    return out;
+  }
+  return out;  // only globals seen, no subcommand
+}
+
 int main(int argc, char **argv) {
   try {
-    if (argc < 2) {
+    auto leading = collect_leading_globals(argc, argv);
+    if (leading.command_index >= argc) {
+      // No subcommand: only leading globals (or no arguments at all).
       print_help();
       return 0;
     }
 
-    std::string cmd = argv[1];
-    int start = 2;
-    if ((cmd == "config" || cmd == "bundle") && argc >= 3) {
-      cmd += "-" + std::string(argv[2]);
-      start = 3;
+    std::string cmd = argv[leading.command_index];
+    int start = leading.command_index + 1;
+    if ((cmd == "config" || cmd == "bundle") && start < argc) {
+      std::string sub = argv[start];
+      if (sub.empty() || sub.front() != '-') {  // don't swallow an option as the subcommand
+        cmd += "-" + sub;
+        ++start;
+      }
     }
     if (cmd == "--version") cmd = "version";
     if (cmd == "-h" || cmd == "--help") cmd = "help";
@@ -289,12 +487,18 @@ int main(int argc, char **argv) {
 
     auto registry = build_registry();
     auto parsed = cliargs::parse(registry, cmd, args);
+    for (const auto &[id, occurrences] : leading.values) {
+      auto &slot = parsed.values[id];
+      slot.insert(slot.end(), occurrences.begin(), occurrences.end());
+    }
+    Pretty pretty;
+    apply_pretty_from_env(pretty, parsed);
     if (!parsed.ok) {
-      for (const auto &diagnostic : parsed.diagnostics) std::cerr << diagnostic << "\n";
+      print_error_diagnostics(pretty, parsed);
       return 3;
     }
     if (has(parsed, "help")) {
-      print_help(cmd == "help" && !parsed.positionals.empty() ? parsed.positionals.front() : cmd);
+      print_help(cmd == "help" && !parsed.positionals.empty() ? parsed.positionals.front() : cmd, pretty);
       return 0;
     }
     if (has(parsed, "version") || cmd == "version") {
@@ -303,7 +507,7 @@ int main(int argc, char **argv) {
       return 0;
     }
     if (cmd == "help") {
-      print_help(parsed.positionals.empty() ? std::string{} : parsed.positionals.front());
+      print_help(parsed.positionals.empty() ? std::string{} : parsed.positionals.front(), pretty);
       return 0;
     }
 
@@ -337,7 +541,7 @@ int main(int argc, char **argv) {
       if (out.empty()) throw std::runtime_error("--out required");
       if (fs::exists(out) && !(has(parsed, "overwrite") || has(parsed, "yes"))) throw std::runtime_error("output exists; use --overwrite");
       ezdox::write_config(config, out, opt(parsed, "format", "yaml"));
-      std::cout << out << "\n";
+      emit_line(std::cout, pretty, out.string());
       return 0;
     }
 
@@ -360,7 +564,7 @@ int main(int argc, char **argv) {
       if (fs::exists(out) && !(has(parsed, "overwrite") || has(parsed, "yes")))
         throw std::runtime_error("output exists; use --overwrite");
       ezdox::write_config(config, out, fmt);
-      std::cout << out << "\n";
+      emit_line(std::cout, pretty, out.string());
       return 0;
     }
 
@@ -470,7 +674,7 @@ int main(int argc, char **argv) {
       if (!tpl.empty()) ezdox::generate(config, out, fs::path(tpl));
       else ezdox::generate(config, out);
       if (has(parsed, "profile")) std::cout << "items=" << ezdox::scan_sources(config.sources, config.excludes, {}).size() << "\n";
-      std::cout << out << "\n";
+      emit_line(std::cout, pretty, out.string());
       return 0;
     }
 
@@ -493,7 +697,7 @@ int main(int argc, char **argv) {
       return 0;
     }
 
-    print_help();
+    print_help({}, pretty);
     return 3;
   } catch (const std::exception &error) {
     std::cerr << "ezdox: " << error.what() << "\n";
