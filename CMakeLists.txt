@@ -57,18 +57,22 @@ target_link_libraries(ezdox-cli PRIVATE ezdox)
 install(TARGETS ezdox ezdox-cli)
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY templates/ DESTINATION share/ezdox/templates)
-install(CODE [[
-  if(DEFINED ENV{EZDOX_HOME} AND NOT "$ENV{EZDOX_HOME}" STREQUAL "")
-    set(ezdox_manifest_home "$ENV{EZDOX_HOME}")
+# A quoted string (not [[...]]) is required here so ${CMAKE_CURRENT_SOURCE_DIR} is
+# expanded at *configure* time and baked into the install script as the source path.
+# The escaped \$ENV{...} / \${...} stay install-time references so the destination
+# follows $EZDOX_HOME / $HOME when the install actually runs.
+install(CODE "
+  if(DEFINED ENV{EZDOX_HOME} AND NOT \"\$ENV{EZDOX_HOME}\" STREQUAL \"\")
+    set(ezdox_manifest_home \"\$ENV{EZDOX_HOME}\")
   else()
-    set(ezdox_manifest_home "$ENV{HOME}/.ezdox")
+    set(ezdox_manifest_home \"\$ENV{HOME}/.ezdox\")
   endif()
-  file(MAKE_DIRECTORY "${ezdox_manifest_home}/manifests")
+  file(MAKE_DIRECTORY \"\${ezdox_manifest_home}/manifests\")
   file(INSTALL
-       DESTINATION "${ezdox_manifest_home}/manifests"
+       DESTINATION \"\${ezdox_manifest_home}/manifests\"
        TYPE DIRECTORY
-       FILES "${CMAKE_CURRENT_SOURCE_DIR}/manifests/")
-]])
+       FILES \"${CMAKE_CURRENT_SOURCE_DIR}/manifests/\")
+")
 
 if(INSTALL_ADDONS)
   include(GNUInstallDirs)
