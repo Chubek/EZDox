@@ -571,6 +571,8 @@ int main(int argc, char **argv) {
     if (cmd == "config-validate") {
       auto config = ezdox::load_config(opt(parsed, "config", ezdox::find_default_config().string()));
       auto errors = ezdox::validate_config(config);
+      auto schema_errors = ezdox::validate_config_against_schema(config);
+      errors.insert(errors.end(), schema_errors.begin(), schema_errors.end());
       if (has(parsed, "json")) std::cout << "{\"errors\":" << errors.size() << "}\n";
       else for (const auto &error : errors) std::cout << error << "\n";
       return errors.empty() ? 0 : 2;

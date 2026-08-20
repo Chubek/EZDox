@@ -154,7 +154,7 @@ Thumbs.db
 
 # Agents
 AGENTS.md
-_agents/
+.agents/
 
 docs/_selftest
 docs/*test

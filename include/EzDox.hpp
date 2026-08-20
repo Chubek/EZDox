@@ -75,6 +75,7 @@ Config load_config(const std::filesystem::path &path);
 void write_config(const Config &config, const std::filesystem::path &path, std::string_view format);
 std::string dump_config(const Config &config, std::string_view format);
 std::vector<std::string> validate_config(const Config &config);
+std::vector<std::string> validate_config_against_schema(const Config &config, const std::filesystem::path &schema_path = {});
 std::string config_key(const Config &config, std::string_view key);
 
 std::vector<DoxygenCommand> load_doxygen_commands(const std::filesystem::path &manifest = {});

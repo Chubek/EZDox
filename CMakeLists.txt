@@ -29,6 +29,16 @@ if(EZDOX_USE_INJA)
   target_link_libraries(Inja INTERFACE nlohmann_json::nlohmann_json)
 endif()
 
+# TOML parsing: tomlplusplus (header-only). Provides tomlplusplus::tomlplusplus.
+add_library(tomlplusplus INTERFACE)
+target_include_directories(tomlplusplus INTERFACE
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus/include)
+
+# JSON Schema validation: valijson (header-only).
+add_library(valijson INTERFACE)
+target_include_directories(valijson INTERFACE
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/valijson/include)
+
 add_library(ezdox
   src/EzDox.cpp
   stdmarkup/EZDox-Markdown.cpp
@@ -45,13 +55,22 @@ target_include_directories(ezdox PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(ezdox PUBLIC nlohmann_json::nlohmann_json yaml-cpp::yaml-cpp)
+target_link_libraries(ezdox PUBLIC tomlplusplus valijson)
 if(EZDOX_USE_INJA)
   target_link_libraries(ezdox PUBLIC Inja)
   target_compile_definitions(ezdox PUBLIC EZDOX_USE_INJA=1)
 endif()
 add_library(EZDox::ezdox ALIAS ezdox)
 
-add_executable(ezdox-cli cli/ezdox-cli.cpp)
+add_executable(ezdox-cli
+  cli/ezdox-cli.cpp
+  cli/ezdox-bundle.cpp
+  cli/ezdox-config.cpp
+  cli/ezdox-find.cpp
+  cli/ezdox-generate.cpp
+  cli/ezdox-install.cpp
+  cli/ezdox-paths.cpp
+)
 target_link_libraries(ezdox-cli PRIVATE ezdox)
 
 install(TARGETS ezdox ezdox-cli)

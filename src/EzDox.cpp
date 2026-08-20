@@ -2,6 +2,14 @@
 
 #include <nlohmann/json.hpp>
 #include <yaml-cpp/yaml.h>
+#include <toml++/toml.h>
+#include <valijson/adapters/nlohmann_json_adapter.hpp>
+#include <valijson/schema.hpp>
+#include <valijson/schema_parser.hpp>
+#include <valijson/validator.hpp>
+#include "EzDox-Internal.hpp"
+#include "EzDox-Markup.hpp"
+#include "EzDox-Target.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -192,94 +200,9 @@ static nlohmann::json model_to_json(const DocumentModel &model) {
   return j;
 }
 
-static void render_html_template(const DocumentModel &model, const fs::path &output_dir, const fs::path &template_dir) {
-  fs::path tpl_dir = template_dir / "html";
-  if (!fs::exists(tpl_dir / "index.html")) {
-    throw std::runtime_error("HTML template not found: " + (tpl_dir / "index.html").string());
-  }
-  
-  // Copy CSS/JS assets
-  if (fs::exists(tpl_dir / "csslib")) copy_dir(tpl_dir / "csslib", output_dir / "csslib");
-  if (fs::exists(tpl_dir / "jslib")) copy_dir(tpl_dir / "jslib", output_dir / "jslib");
-  
-  inja::Environment env;
-  env.set_trim_blocks(true);
-  env.set_lstrip_blocks(true);
-  
-  nlohmann::json data = model_to_json(model);
-  
-  // Render main index
-  auto index_tpl = read_file_text(tpl_dir / "index.html");
-  auto result = env.render(index_tpl, data);
-  write_text(output_dir / "index.html", result);
-  
-  // Render navigation if template exists
-  if (fs::exists(tpl_dir / "navigate.html")) {
-    auto nav_tpl = read_file_text(tpl_dir / "navigate.html");
-    auto nav_result = env.render(nav_tpl, data);
-    write_text(output_dir / "navigate.html", nav_result);
-  }
-  
-  // Render manifest if template exists
-  if (fs::exists(tpl_dir / "manifest.html")) {
-    auto manifest_tpl = read_file_text(tpl_dir / "manifest.html");
-    auto manifest_result = env.render(manifest_tpl, data);
-    write_text(output_dir / "manifest.html", manifest_result);
-  }
-}
 
-static void render_latex_template(const DocumentModel &model, const fs::path &output_dir, const fs::path &template_dir) {
-  fs::path tpl_dir = template_dir / "latex";
-  if (!fs::exists(tpl_dir / "header.ltx")) {
-    throw std::runtime_error("LaTeX template not found: " + (tpl_dir / "header.ltx").string());
-  }
-  
-  inja::Environment env;
-  env.set_trim_blocks(true);
-  env.set_lstrip_blocks(true);
-  
-  nlohmann::json data = model_to_json(model);
-  
-  // Render header
-  auto header_tpl = read_file_text(tpl_dir / "header.ltx");
-  auto header_result = env.render(header_tpl, data);
-  write_text(output_dir / "header.ltx", header_result);
-  
-  // Render footer if exists
-  if (fs::exists(tpl_dir / "footer.ltx")) {
-    auto footer_tpl = read_file_text(tpl_dir / "footer.ltx");
-    auto footer_result = env.render(footer_tpl, data);
-    write_text(output_dir / "footer.ltx", footer_result);
-  }
-  
-  // Render class file if exists
-  if (fs::exists(tpl_dir / "ezdox.cls")) {
-    auto cls_tpl = read_file_text(tpl_dir / "ezdox.cls");
-    auto cls_result = env.render(cls_tpl, data);
-    write_text(output_dir / "ezdox.cls", cls_result);
-  }
-  
-  // Render main manual.tex
-  std::ostringstream out;
-  out << header_result << "\n";
-  for (auto &it : model.items) {
-    out << "\\section*{" << latex_escape(it.symbol.empty() ? it.file.generic_string() : it.symbol) << "}\n";
-    out << latex_escape(it.brief.empty() ? it.text : it.brief) << "\n";
-    if (!it.params.empty()) {
-      out << "\\paragraph{Parameters}\n\\begin{description}\n";
-      for (auto &[k,v] : it.params) out << "\\item[" << latex_escape(k) << "] " << latex_escape(v) << "\n";
-      out << "\\end{description}\n";
-    }
-    if (!it.returns.empty()) out << "\\paragraph{Returns} " << latex_escape(it.returns) << "\n";
-    if (!it.references.empty()) {
-      out << "\\paragraph{References}\n\\begin{itemize}\n";
-      for (auto &r : it.references) out << "\\item \\texttt{" << latex_escape(r) << "}\n";
-      out << "\\end{itemize}\n";
-    }
-  }
-  if (fs::exists(tpl_dir / "footer.ltx")) out << read_file_text(tpl_dir / "footer.ltx") << "\n";
-  write_text(output_dir / "manual.tex", out.str());
-}
+
+
 #endif
 std::string anchor_id(std::string s) {
   if (s.empty()) return "item";
@@ -301,14 +224,15 @@ std::vector<std::string> split_words(std::string_view s) {
   if (!cur.empty()) out.push_back(cur);
   return out;
 }
-enum class ConfigFormat { yaml, json };
+enum class ConfigFormat { yaml, json, toml };
 
 ConfigFormat config_format_for(std::string ext_or_name) {
   ext_or_name = lower(ext_or_name);
   if (!ext_or_name.empty() && ext_or_name.front() == '.') ext_or_name.erase(0, 1);
   if (ext_or_name == "yam" || ext_or_name == "yaml" || ext_or_name == "yml") return ConfigFormat::yaml;
   if (ext_or_name == "json") return ConfigFormat::json;
-  throw std::runtime_error("unsupported config format '" + ext_or_name + "'; use yaml or json");
+  if (ext_or_name == "toml") return ConfigFormat::toml;
+  throw std::runtime_error("unsupported config format '" + ext_or_name + "'; use yaml, json, or toml");
 }
 
 // --- nlohmann (JSON) helpers, used by config_from_json ---
@@ -483,6 +407,116 @@ Config config_from_yaml(const YAML::Node &o, const fs::path &config_dir) {
       if (it->second.IsScalar()) c.environment[it->first.as<std::string>()] = it->second.as<std::string>();
   return c;
 }
+// --- toml++ helpers, used by config_from_toml ---
+
+std::string toml_scalar(const toml::table& t, const std::string& k, std::string fallback = {}) {
+  auto* n = t.get(k);
+  if (!n) return fallback;
+  if (auto* s = n->as_string()) return std::string(s->get());
+  if (auto* i = n->as_integer()) return std::to_string(i->get());
+  if (auto* b = n->as_boolean()) return b->get() ? "true" : "false";
+  return fallback;
+}
+std::vector<fs::path> toml_path_list(const toml::table& t, std::initializer_list<const char*> keys) {
+  std::vector<fs::path> out;
+  for (auto* k : keys) {
+    auto* v = t.get(k);
+    if (!v) continue;
+    if (auto* s = v->as_string()) out.emplace_back(s->get());
+    else if (auto* a = v->as_array()) for (auto& x : *a) if (auto* xs = x.as_string()) out.emplace_back(xs->get());
+  }
+  return out;
+}
+std::vector<std::string> toml_string_list(const toml::table& t, std::initializer_list<const char*> keys) {
+  std::vector<std::string> out;
+  for (auto* k : keys) {
+    auto* v = t.get(k);
+    if (!v) continue;
+    if (auto* s = v->as_string()) out.push_back(std::string(s->get()));
+    else if (auto* a = v->as_array()) for (auto& x : *a) if (auto* xs = x.as_string()) out.push_back(std::string(xs->get()));
+  }
+  return out;
+}
+
+std::string config_to_toml(const Config& c) {
+  toml::table root;
+  root.insert("project", c.project);
+  root.insert("version", c.version);
+  if (!c.frontpage.empty()) root.insert("frontpage", c.frontpage.generic_string());
+  if (!c.manual.empty()) root.insert("manual", c.manual.generic_string());
+  auto path_array = [](const std::vector<fs::path>& xs) {
+    toml::array arr;
+    for (const auto& x : xs) arr.push_back(x.string());
+    return arr;
+  };
+  root.insert("sources", path_array(c.sources));
+  root.insert("includes", path_array(c.includes));
+  root.insert("excludes", path_array(c.excludes));
+  toml::array targets;
+  for (auto& t : c.targets) targets.push_back(t);
+  root.insert("targets", targets);
+  toml::array markups;
+  for (auto& m : c.markups) markups.push_back(m);
+  root.insert("markups", markups);
+  toml::table cmds;
+  for (auto& [k, v] : c.commands) cmds.insert(k, v);
+  root.insert("commands", cmds);
+  toml::table pipes;
+  for (auto& [k, v] : c.pipelines) {
+    toml::array steps;
+    for (auto& s : v) steps.push_back(s);
+    pipes.insert(k, steps);
+  }
+  root.insert("pipelines", pipes);
+  toml::table env;
+  for (auto& [k, v] : c.environment) env.insert(k, v);
+  root.insert("environment", env);
+  std::ostringstream ss;
+  ss << root;
+  return ss.str();
+}
+
+Config config_from_toml(std::string_view text, const fs::path& config_dir) {
+  toml::table tbl;
+  try { tbl = toml::parse(text); }
+  catch (const toml::parse_error& ex) { throw std::runtime_error("invalid TOML config: " + std::string(ex.what())); }
+  Config c;
+  auto make_relative = [&](const std::vector<fs::path>& values) {
+    std::vector<fs::path> out;
+    out.reserve(values.size());
+    for (const auto& value : values) out.push_back(value.is_absolute() ? value : config_dir / value);
+    return out;
+  };
+  c.project = toml_scalar(tbl, "project", toml_scalar(tbl, "name", c.project));
+  c.version = toml_scalar(tbl, "version", c.version);
+  auto sources = toml_path_list(tbl, {"sources", "source"});
+  if (!sources.empty()) c.sources = make_relative(sources);
+  c.includes = make_relative(toml_path_list(tbl, {"includes", "include"}));
+  c.excludes = make_relative(toml_path_list(tbl, {"excludes", "exclude"}));
+  auto frontpage = toml_scalar(tbl, "frontpage");
+  c.frontpage = frontpage.empty() ? fs::path{} : config_dir / frontpage;
+  auto manual = toml_scalar(tbl, "manual");
+  c.manual = manual.empty() ? fs::path{} : config_dir / manual;
+  auto targets = toml_string_list(tbl, {"targets", "target"});
+  if (!targets.empty()) c.targets = targets;
+  auto markups = toml_string_list(tbl, {"markups", "markup"});
+  if (!markups.empty()) c.markups = markups;
+  if (auto* cmds = tbl.get("commands"); cmds && cmds->is_table()) {
+    for (auto& [k, v] : *cmds->as_table()) if (auto* s = v.as_string()) c.commands[std::string(k.str())] = std::string(s->get());
+  }
+  if (auto* pipes = tbl.get("pipelines"); pipes && pipes->is_table()) {
+    for (auto& [k, v] : *pipes->as_table()) {
+      if (auto* a = v.as_array()) {
+        for (auto& x : *a) if (auto* xs = x.as_string()) c.pipelines[std::string(k.str())].push_back(std::string(xs->get()));
+      } else if (auto* s = v.as_string()) c.pipelines[std::string(k.str())] = {std::string(s->get())};
+    }
+  }
+  if (auto* env = tbl.get("environment"); env && env->is_table()) {
+    for (auto& [k, v] : *env->as_table()) if (auto* s = v.as_string()) c.environment[std::string(k.str())] = std::string(s->get());
+  }
+  return c;
+}
+
 bool excluded(const fs::path &p, const std::vector<fs::path> &excludes) {
   const auto s = p.generic_string();
   for (auto &e : excludes) if (!e.empty() && s.find(e.generic_string()) != std::string::npos) return true;
@@ -626,34 +660,7 @@ void annotate_commands(DocItem &item, const std::set<std::string> &cmdset) {
   item.commands.erase(std::unique(item.commands.begin(), item.commands.end()), item.commands.end());
   normalize_doc_item(item);
 }
-std::string markdown(const DocumentModel &m) {
-  std::ostringstream out;
-  out << "# " << m.config.project << "\n\n";
-  if (!m.config.version.empty()) out << "_Version " << m.config.version << "_\n\n";
-  for (auto &it : m.items) {
-    auto title = it.symbol.empty() ? it.file.generic_string() : it.symbol;
-    out << "## " << title << "\n\n";
-    out << "- Location: `" << it.file.generic_string() << ":" << it.line;
-    if (it.end_line && it.end_line != it.line) out << "-" << it.end_line;
-    out << "`\n";
-    if (!it.kind.empty()) out << "- Kind: `" << it.kind << "`\n";
-    if (!it.commands.empty()) {
-      out << "- Commands:";
-      for (auto &c : it.commands) out << " `" << c << "`";
-      out << "\n";
-    }
-    if (!it.declaration.empty()) out << "- Declaration: `" << it.declaration << "`\n";
-    out << "\n" << (it.brief.empty() ? it.text : it.brief) << "\n\n";
-    if (!it.params.empty()) {
-      out << "### Parameters\n\n";
-      for (auto &[k,v] : it.params) out << "- `" << k << "`: " << v << "\n";
-      out << "\n";
-    }
-    if (!it.returns.empty()) out << "### Returns\n\n" << it.returns << "\n\n";
-    if (!it.references.empty()) { out << "### References\n\n"; for (auto &r : it.references) out << "- [" << r << "](#" << anchor_id(r) << ")\n"; out << "\n"; }
-  }
-  return out.str();
-}
+
 bool glob_match(const fs::path &p, const std::vector<std::string> &filters) {
   if (filters.empty()) return true;
   const auto s = p.generic_string();
@@ -681,7 +688,7 @@ Paths resolve_paths(const fs::path &home_override) {
 }
 fs::path find_default_config() {
   if (const char *e = std::getenv("EZDOX_CONFIG"); e && fs::exists(e)) return e;
-  for (auto n : {"EZDox.yaml", "EZDox.yam", "EZDox.json"})
+  for (auto n : {"EZDox.yaml", "EZDox.yam", "EZDox.json", "EZDox.toml"})
     if (fs::exists(n)) return n;
   return "EZDox.yaml";
 }
@@ -703,6 +710,8 @@ Config load_config(const fs::path &path) {
       catch (const std::exception &ex) { throw std::runtime_error("invalid YAML config " + resolved.string() + ": " + ex.what()); }
       return config_from_yaml(node, config_dir);
     }
+    case ConfigFormat::toml:
+      return config_from_toml(text, config_dir);
   }
   return {};
 }
@@ -717,6 +726,7 @@ std::string dump_config(const Config &config, std::string_view format) {
       out << config_to_yaml(config);
       return std::string(out.c_str());
     }
+    case ConfigFormat::toml: return config_to_toml(config);
   }
   return {};
 }
@@ -730,6 +740,40 @@ std::vector<std::string> validate_config(const Config &config) {
   if (!config.manual.empty() && (!fs::exists(config.manual) || !fs::is_directory(config.manual))) e.push_back("manual directory does not exist");
   return e;
 }
+std::vector<std::string> validate_config_against_schema(const Config &config, const fs::path &schema_path) {
+  std::vector<std::string> errors;
+  fs::path schema_file = schema_path.empty() ? resolve_repo_path("manifests/ezdox-config.schema.json") : schema_path;
+  if (!fs::exists(schema_file)) {
+    errors.push_back("schema file not found: " + schema_file.string());
+    return errors;
+  }
+  try {
+    auto schema_text = read_text(schema_file);
+    auto schema_json = nlohmann::json::parse(schema_text);
+    auto config_json = config_to_json(config);
+    
+    valijson::Schema schema;
+    valijson::SchemaParser parser;
+    valijson::adapters::NlohmannJsonAdapter schema_adapter(schema_json);
+    parser.populateSchema(schema_adapter, schema);
+    
+    valijson::Validator validator;
+    valijson::adapters::NlohmannJsonAdapter target_adapter(config_json);
+    valijson::ValidationResults results;
+    if (!validator.validate(schema, target_adapter, &results)) {
+      for (auto &err : results) {
+        std::string desc;
+        for (auto &ctx : err.context) desc += ctx + "/";
+        desc += " \u2014 " + err.description;
+        errors.push_back(desc);
+      }
+    }
+  } catch (const std::exception &ex) {
+    errors.push_back("schema validation error: " + std::string(ex.what()));
+  }
+  return errors;
+}
+
 std::string config_key(const Config &config, std::string_view key) {
   if (key == "project" || key == "name") return config.project;
   if (key == "version") return config.version;
@@ -828,111 +872,22 @@ std::vector<DocItem> scan_sources_filtered(const std::vector<fs::path> &roots, c
   return out;
 }
 std::string apply_markup(std::string_view name, const DocumentModel &model) {
-  auto n = lower(std::string(name));
-  auto body = markdown(model);
-  if (n == "markdown") return body;
-  if (n == "restructuredtext") {
-    std::ostringstream out;
-    out << model.config.project << "\n" << std::string(model.config.project.size(), '=') << "\n\n";
-    for (auto &it : model.items) {
-      auto title = it.symbol.empty()?it.file.generic_string():it.symbol;
-      out << title << "\n" << std::string(title.size(), '-') << "\n\n" << (it.brief.empty()?it.text:it.brief) << "\n\n";
-      if (!it.params.empty()) { out << "Parameters\n~~~~~~~~~~\n\n"; for (auto &[k,v] : it.params) out << "* ``" << k << "`` -- " << v << "\n"; out << "\n"; }
-      if (!it.returns.empty()) out << "Returns\n~~~~~~~\n\n" << it.returns << "\n\n";
-    }
-    return out.str();
-  }
-  if (n == "docbook") {
-    std::ostringstream out;
-    out << "<article><title>" << xml_escape(model.config.project) << "</title>";
-    for (auto &it : model.items) {
-      out << "<section xml:id=\"" << xml_escape(anchor_id(it.symbol.empty()?it.file.generic_string():it.symbol)) << "\"><title>" << xml_escape(it.symbol.empty()?it.file.generic_string():it.symbol) << "</title><para>" << xml_escape(it.brief.empty()?it.text:it.brief) << "</para>";
-      for (auto &[k,v] : it.params) out << "<parameter name=\"" << xml_escape(k) << "\">" << xml_escape(v) << "</parameter>";
-      if (!it.returns.empty()) out << "<returns>" << xml_escape(it.returns) << "</returns>";
-      for (auto &r : it.references) out << "<xref linkend=\"" << xml_escape(anchor_id(r)) << "\"/>";
-      out << "</section>";
-    }
-    out << "</article>\n";
-    return out.str();
-  }
-  if (n == "xwiki") {
-    std::ostringstream out;
-    out << "= " << model.config.project << " =\n\n";
-    for (auto &it : model.items) out << "== " << (it.symbol.empty()?it.file.generic_string():it.symbol) << " ==\n\n" << (it.brief.empty()?it.text:it.brief) << "\n\n";
-    return out.str();
-  }
-  return body;
+  return resolve_markup(name, model);
 }
 void render_target(std::string_view name, const DocumentModel &model, const fs::path &output_dir) {
   render_target(name, model, output_dir, fs::path{});
 }
 void render_target(std::string_view name, const DocumentModel &model, const fs::path &output_dir, const fs::path &template_dir) {
-  fs::create_directories(output_dir);
-  auto n = lower(std::string(name));
-#ifdef EZDOX_USE_INJA
-  if (n == "html" && !template_dir.empty() && fs::exists(template_dir / "html" / "index.html")) {
-    render_html_template(model, output_dir, template_dir);
-    return;
+  auto n = internal::lower(std::string(name));
+  if (n == "html") target_html(model, output_dir, template_dir);
+  else if (n == "latex") target_latex(model, output_dir, template_dir);
+  else if (n == "xml") target_xml(model, output_dir);
+  else if (n == "manpage") target_manpage(model, output_dir);
+  else if (n == "roff") target_roff(model, output_dir);
+  else {
+    auto body = apply_markup(model.config.markups.empty() ? "Markdown" : model.config.markups.front(), model);
+    write_text(output_dir / (std::string(name) + ".txt"), body);
   }
-  if (n == "latex" && !template_dir.empty() && fs::exists(template_dir / "latex" / "header.ltx")) {
-    render_latex_template(model, output_dir, template_dir);
-    return;
-  }
-#endif
-  auto body = apply_markup(model.config.markups.empty() ? "Markdown" : model.config.markups.front(), model);
-  if (n == "html") {
-    std::ostringstream out;
-    out << "<!doctype html><html><head><meta charset=\"utf-8\"><title>" << xml_escape(model.config.project) << "</title></head><body>\n";
-    out << "<h1>" << xml_escape(model.config.project) << "</h1>\n";
-    for (auto &it : model.items) {
-      auto title = it.symbol.empty()?it.file.generic_string():it.symbol;
-      out << "<section id=\"" << xml_escape(anchor_id(title)) << "\" data-file=\"" << xml_escape(it.file.generic_string()) << "\" data-line=\"" << it.line << "\"><h2>"
-          << xml_escape(title) << "</h2><p><code>" << xml_escape(it.kind) << "</code></p><pre>"
-          << xml_escape(it.declaration) << "</pre><p>" << xml_escape(it.brief.empty()?it.text:it.brief) << "</p>";
-      if (!it.params.empty()) { out << "<h3>Parameters</h3><dl>"; for (auto &[k,v] : it.params) out << "<dt><code>" << xml_escape(k) << "</code></dt><dd>" << xml_escape(v) << "</dd>"; out << "</dl>"; }
-      if (!it.returns.empty()) out << "<h3>Returns</h3><p>" << xml_escape(it.returns) << "</p>";
-      if (!it.references.empty()) { out << "<h3>References</h3><ul>"; for (auto &r : it.references) out << "<li><a href=\"#" << xml_escape(anchor_id(r)) << "\"><code>" << xml_escape(r) << "</code></a></li>"; out << "</ul>"; }
-      out << "</section>\n";
-    }
-    out << "</body></html>\n";
-    write_text(output_dir/"index.html", out.str());
-  }
-  else if (n == "xml") {
-    std::ostringstream out;
-    out << "<ezdox><project name=\"" << xml_escape(model.config.project) << "\" version=\"" << xml_escape(model.config.version) << "\">";
-    for (auto &it : model.items) {
-      out << "<item file=\"" << xml_escape(it.file.generic_string()) << "\" line=\"" << it.line << "\" kind=\"" << xml_escape(it.kind) << "\" symbol=\"" << xml_escape(it.symbol) << "\">";
-      out << "<declaration>" << xml_escape(it.declaration) << "</declaration><brief>" << xml_escape(it.brief) << "</brief><details>" << xml_escape(it.details) << "</details>";
-      for (auto &[k,v] : it.params) out << "<param name=\"" << xml_escape(k) << "\">" << xml_escape(v) << "</param>";
-      if (!it.returns.empty()) out << "<returns>" << xml_escape(it.returns) << "</returns>";
-      for (auto &r : it.references) out << "<reference target=\"" << xml_escape(anchor_id(r)) << "\">" << xml_escape(r) << "</reference>";
-      for (auto &c : it.commands) out << "<command>" << xml_escape(c) << "</command>";
-      out << "</item>";
-    }
-    out << "</project></ezdox>\n";
-    write_text(output_dir/"index.xml", out.str());
-  }
-  else if (n == "latex") {
-    std::ostringstream out;
-    out << "\\section*{" << latex_escape(model.config.project) << "}\n";
-    for (auto &it : model.items) {
-      out << "\\subsection*{" << latex_escape(it.symbol.empty()?it.file.generic_string():it.symbol) << "}\n" << latex_escape(it.brief.empty()?it.text:it.brief) << "\n";
-      if (!it.params.empty()) { out << "\\paragraph{Parameters}\n\\begin{description}\n"; for (auto &[k,v] : it.params) out << "\\item[" << latex_escape(k) << "] " << latex_escape(v) << "\n"; out << "\\end{description}\n"; }
-      if (!it.returns.empty()) out << "\\paragraph{Returns} " << latex_escape(it.returns) << "\n";
-    }
-    write_text(output_dir/"manual.tex", out.str());
-  }
-  else if (n == "manpage" || n == "roff") {
-    std::ostringstream out;
-    out << ".TH EZDOX 1\n.SH NAME\n" << model.config.project << "\n.SH DOCUMENTATION\n";
-    for (auto &it : model.items) {
-      out << ".SS " << (it.symbol.empty()?it.file.generic_string():it.symbol) << "\n" << (it.brief.empty()?it.text:it.brief) << "\n";
-      if (!it.params.empty()) { out << ".TP\nParameters\n"; for (auto &[k,v] : it.params) out << k << " - " << v << "\n"; }
-      if (!it.returns.empty()) out << ".TP\nReturns\n" << it.returns << "\n";
-    }
-    write_text(output_dir/"ezdox.1", out.str());
-  }
-  else write_text(output_dir/(std::string(name)+".txt"), body);
 }
 void generate(const Config &config, const fs::path &output_dir, const fs::path &template_dir) {
   DocumentModel model{config, scan_sources(config.sources, config.excludes, {})};
