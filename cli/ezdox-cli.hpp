@@ -1,5 +1,6 @@
 #pragma once
 #include "EzDox.hpp"
+#include <unistd.h>
 #include <fstream>
 #include <map>
 #include <string>
@@ -22,7 +23,6 @@ struct Pretty {
   int verbose = 0;
   mutable std::ofstream log_file;
   bool has_log_file = false;
-  bool use_color() const;
   bool use_color() const {
 #ifdef _WIN32
     return color_mode == ColorMode::always;

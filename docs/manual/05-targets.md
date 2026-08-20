@@ -7,7 +7,7 @@ EZDox provides five built-in targets: HTML, LaTeX, Manpage, ROFF, and XML.
 
 The HTML target is the most commonly used. It produces a directory of files
 including `index.html`, CSS assets, and JavaScript libraries. The HTML target
-uses the `inja2` template engine when `EZDOX_USE_INJA` is enabled at compile
+uses the Inja template engine when `EZDOX_USE_INJA` is enabled at compile
 time.
 
 ```bash
@@ -96,10 +96,39 @@ targets:
 ```
 
 EZDox runs each target independently and writes output to a subdirectory named
-after the target in lowercase.
+after the target in lowercase (e.g., `html/`, `latex/`, `man/`, `roff/`,
+`xml/`).
+
+## Target API
+
+EZDox exposes a C++ API for target rendering:
+
+```cpp
+#include "EzDox-Target.hpp"
+
+ezdox::DocumentModel model{config, items};
+
+// Render individual targets
+ezdox::target_html(model, "output/html");
+ezdox::target_latex(model, "output/latex");
+ezdox::target_manpage(model, "output/man");
+ezdox::target_roff(model, "output/roff");
+ezdox::target_xml(model, "output/xml");
+
+// Render with custom templates
+ezdox::target_html(model, "output/html", "my-templates/");
+ezdox::target_latex(model, "output/latex", "my-templates/");
+
+// Resolve by name (falls back to plain text if unrecognized)
+ezdox::resolve_target("HTML", model, "output/html");
+```
+
+The `resolve_target` function accepts case-insensitive names. Unrecognized
+target names produce a plain `.txt` file using the default markup. The public
+`render_target` and `generate` functions are wrappers around `resolve_target`.
 
 ## Custom Targets
 
-Custom targets are implemented by subclassing the interface in
+Custom targets are implemented by following the interface pattern in
 `include/EzDox-Target.hpp`. Like custom markups, they are distributed as
 bundles and installed under `$EZDOX_HOME/targets`.

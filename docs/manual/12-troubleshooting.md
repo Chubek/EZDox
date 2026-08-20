@@ -45,6 +45,27 @@ Common mistakes:
 - Using `{{ item.param }}` instead of `{{ item.params }}`.
 - Unescaped curly braces in LaTeX templates.
 
+### Config Validation Failures
+
+If `config validate` reports schema errors, check the config against
+`manifests/ezdox-config.schema.json`:
+
+```bash
+ezdox-cli config validate -C EZDox.yaml
+```
+
+Common schema violations:
+
+- Missing required fields (`project`, `sources`, `targets`, `markups`).
+- Wrong types (e.g., `sources` as a string instead of a list).
+- Empty arrays for fields that require at least one element.
+
+Use `config print --format json` to see how EZDox parses your config:
+
+```bash
+ezdox-cli config print -C EZDox.yaml --format json
+```
+
 ### Bundle Install Fails
 
 If `bundle install` reports "bundle already installed", use `--force`:
@@ -109,7 +130,7 @@ For large projects (>100k lines):
 
 ## Getting Help
 
-- Read the manifest files in `manifests/` for authoritative behavior specs.
+- Read the manifest files in `manifests/` for authoritative behavior specifications.
 - Run `ezdox-cli help <command>` for usage information.
 - Check the project homepage at https://ezdox.dev for updates.
 

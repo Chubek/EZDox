@@ -941,7 +941,8 @@ int run_named(const Config &config, const std::string &name, const RunOptions &o
       if (!options.workdir.empty()) cmd = "cd " + shell_quote(options.workdir.string()) + " && " + prefix + cmd;
       else cmd = prefix + cmd;
     } else {
-      cmd = "timeout " + std::to_string(*options.timeout_seconds) + "s " + prefix + cmd;
+      // Wrap in sh -c so that shell handles VAR=value prefixing correctly
+      cmd = "timeout " + std::to_string(*options.timeout_seconds) + "s sh -c " + shell_quote(prefix + cmd);
       if (!options.workdir.empty()) cmd = "cd " + shell_quote(options.workdir.string()) + " && " + cmd;
     }
     if (options.dry_run) { std::cout << cmd << "\n"; continue; }

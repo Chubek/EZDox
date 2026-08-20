@@ -20,7 +20,9 @@ std::string to_upper(const std::string& s);
 ```
 
 The Markdown markup will wrap the brief in a paragraph and the details in a
-code block if indented. Parameters are rendered as a bullet list.
+code block if indented. Parameters are rendered as a bullet list with a
+`Parameters` heading. Cross-references use `@ref` links rendered as
+`[symbol](#anchor)`.
 
 ## ReStructuredText
 
@@ -58,7 +60,7 @@ void init_logging(int level);
 ```
 
 Docbook output includes `<parameter>` tags for each `@param` and a
-`<returnvalue>` tag for `@return`.
+`<returnvalue>` tag for `@return`. References are rendered as `<xref>` links.
 
 ## XWiki
 
@@ -99,8 +101,30 @@ When multiple markups are listed, EZDox generates one intermediate file per
 markup for each target that supports it. Not all targets consume all markups;
 HTML prefers Markdown, while LaTeX can accept either Markdown or Docbook.
 
+## Markup API
+
+EZDox exposes a C++ API for markup generation:
+
+```cpp
+#include "EzDox-Markup.hpp"
+
+ezdox::DocumentModel model{config, items};
+std::string md  = ezdox::markup_markdown(model);
+std::string rst = ezdox::markup_restructuredtext(model);
+std::string db  = ezdox::markup_docbook(model);
+std::string xw  = ezdox::markup_xwiki(model);
+
+// Resolve by name (falls back to Markdown if unrecognized)
+std::string result = ezdox::resolve_markup("Docbook", model);
+```
+
+The `resolve_markup` function accepts case-insensitive names and falls back to
+Markdown for unrecognized markup names. The public `apply_markup` function is
+a thin wrapper around `resolve_markup`.
+
 ## Custom Markups
 
-You can write a custom markup by implementing the interface declared in
-`include/EzDox-Markup.hpp`. After compiling your markup into a shared library,
-package it as a bundle and install it with `ezdox-cli bundle install`.
+You can write a custom markup by implementing a function with the signature
+`std::string(const DocumentModel&)` and registering it. After compiling your
+markup into a shared library, package it as a bundle and install it with
+`ezdox-cli bundle install`.

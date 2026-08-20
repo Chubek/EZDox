@@ -13,6 +13,8 @@ XML output using a clean, extensible pipeline.
 - **Renders** documentation through built-in targets (HTML, LaTeX, Manpage,
   ROFF, XML).
 - **Packages** custom extensions as bundles that can be shared and installed.
+- **Validates** configuration against a JSON Schema to catch errors early.
+- **Supports** YAML, JSON, and TOML configuration formats.
 - **Executes** commands and pipelines defined in your configuration file.
 
 ## Quick Example
@@ -34,7 +36,7 @@ Open `build/docs/html/index.html` to see the generated documentation.
 
 ## Manual
 
-The EZDox manual is divided into twelve chapters:
+The EZDox manual is divided into twelve chapters covering every aspect of the tool:
 
 1. [Introduction to EZDox](manual/01-introduction.md)
 2. [Configuration File Reference](manual/02-configuration.md)
@@ -52,9 +54,10 @@ The EZDox manual is divided into twelve chapters:
 ## Project Links
 
 - **Homepage**: https://ezdox.dev
-- **Repository**: https://github.com/example/ezdox
-- **Issue Tracker**: https://github.com/example/ezdox/issues
+- **Repository**: https://github.com/Chubek/EZDox
+- **Issue Tracker**: https://github.com/Chubek/EZDox/issues
 
 ## License
 
+EZDox is released under the MIT License. See the repository for full details.
 EZDox is released under the MIT License. See the repository for full details.

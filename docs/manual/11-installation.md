@@ -120,3 +120,32 @@ ln -sfn /var/www/docs/1.1 /var/www/docs/latest
 - Use `symlink` mode for local development.
 - Keep old versions accessible for users on legacy releases.
 - Validate HTML with `tidy` before deploying.
+
+## C++ API
+
+The `copy_install` function is available for programmatic use:
+
+```cpp
+#include "EzDox.hpp"
+
+// Copy mode (recursive copy with overwrite)
+ezdox::copy_install("build/docs", "/var/www/docs", false, "copy");
+
+// Symlink mode
+ezdox::copy_install("build/docs", "/var/www/docs", false, "symlink");
+
+// Update mode (skip existing files)
+ezdox::copy_install("build/docs", "/var/www/docs", true, "copy");
+```
+
+Parameters:
+
+- `output`: Source directory containing generated documentation.
+- `dest`: Destination path.
+- `update`: If `true`, skip files that already exist in the destination.
+- `mode`: `"copy"` (default), `"symlink"`, or `"rsync"`. Throws for
+  unsupported modes.
+
+When using `symlink` mode, the destination is created as an absolute symlink
+to the source directory. Existing destinations are replaced unless `update` is
+`true`.
